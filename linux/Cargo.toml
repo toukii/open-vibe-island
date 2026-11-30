@@ -3,7 +3,10 @@ resolver = "2"
 members = [
     "crates/oi-core",
     "crates/oi-hooks",
-    "crates/oi-app/src-tauri",
+    # oi-app/src-tauri lives on the parallel feature/island-omarchy worktree;
+    # its uncommitted stub was removed here so this workspace stays buildable.
+    # Restore this line when merging the Tauri app crate (coordinator task).
+    # "crates/oi-app/src-tauri",
 ]
 
 [workspace.package]
@@ -14,5 +17,4 @@ license = "GPL-3.0"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
 thiserror = "2"
