@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "SessionStart",
+  "session_id": "kimi-session-1",
+  "hook_source": "kimi",
+  "model": "kimi-k2"
+}

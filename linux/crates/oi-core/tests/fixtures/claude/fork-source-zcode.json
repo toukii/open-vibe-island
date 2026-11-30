@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "zcode-session-1",
+  "hook_source": "zcode",
+  "prompt": "Summarize this repository."
+}

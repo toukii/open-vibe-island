@@ -1,6 +1,2 @@
 # Rust build artifacts
 target/
-
-# Frontend build output / deps (Svelte+Vite arrives in S2)
-node_modules/
-dist/

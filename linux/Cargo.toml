@@ -1,12 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    # NOTE(S0 shell spike): oi-core / oi-hooks are being built in parallel
-    # (Sprint 1) and their Cargo.toml manifests do not exist yet, which makes
-    # every workspace command fail on missing member manifests. Re-add these
-    # two lines as soon as their manifests land:
-    #   "crates/oi-core",
-    #   "crates/oi-hooks",
+    "crates/oi-core",
+    "crates/oi-hooks",
     "crates/oi-app/src-tauri",
 ]
 

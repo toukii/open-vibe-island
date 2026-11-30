@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "codex-desktop-session",
+  "model": "test",
+  "permission_mode": "default",
+  "transcript_path": null,
+  "prompt": "<external_codex_apps_open_page>{\"page_id\":null}</external_codex_apps_open_page>\nPlease fix jumping"
+}

@@ -1,0 +1,21 @@
+[package]
+name = "oi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+libc = "0.2"
+
+[lib]
+name = "oi_core"
+path = "src/lib.rs"
+
+# Temporary debug daemon: listens on the bridge socket and prints the event
+# stream to stdout. Seed of the future fallback daemon (S2+).
+[[bin]]
+name = "oi-bridge-dump"
+path = "src/bin/oi-bridge-dump.rs"

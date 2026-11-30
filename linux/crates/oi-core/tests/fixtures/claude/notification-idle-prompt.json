@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "Notification",
+  "session_id": "claude-idle-prompt",
+  "notification_type": "idle_prompt",
+  "message": "Claude is waiting for your input"
+}

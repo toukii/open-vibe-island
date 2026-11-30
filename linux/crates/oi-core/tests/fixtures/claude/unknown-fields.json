@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "claude-unknown-fields",
+  "prompt": "Run the test suite.",
+  "future_field": { "nested": [1, 2, 3] },
+  "another_future_field": "ignored"
+}

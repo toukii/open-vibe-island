@@ -1,0 +1,5 @@
+{
+  "hook_event_name": "SessionEnd",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo"
+}

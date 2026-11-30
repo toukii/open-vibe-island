@@ -1,0 +1,10 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "Stop",
+  "session_id": "codex-session-start",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "transcript_path": "/tmp/codex/rollout-1.jsonl",
+  "stop_hook_active": false,
+  "last_assistant_message": "All 12 tests pass; the jump regression is fixed."
+}

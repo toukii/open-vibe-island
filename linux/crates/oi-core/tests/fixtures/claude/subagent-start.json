@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "SubagentStart",
+  "session_id": "claude-session-subagents",
+  "transcript_path": "/tmp/claude/subagents.jsonl",
+  "agent_id": "agent-1",
+  "agent_type": "general-purpose",
+  "agent_transcript_path": "/tmp/claude/agent-1.jsonl"
+}

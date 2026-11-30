@@ -1,0 +1,8 @@
+{
+  "cwd": "/workspaces/demo-repo",
+  "hook_event_name": "SessionStart",
+  "session_id": "claude-remote-session",
+  "transcript_path": "/tmp/claude/remote.jsonl",
+  "remote": true,
+  "terminal_app": "VS Code"
+}

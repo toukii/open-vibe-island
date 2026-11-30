@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "claude-session-plan",
+  "tool_name": "ExitPlanMode",
+  "tool_input": { "plan": "Implement the fix in three steps." }
+}

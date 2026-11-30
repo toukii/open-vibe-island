@@ -2291,6 +2291,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oi-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oi-hooks"
+version = "0.1.0"
+dependencies = [
+ "oi-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

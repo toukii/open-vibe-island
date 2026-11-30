@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PreToolUse",
+  "session_id": "claude-session-subagents",
+  "transcript_path": "/tmp/claude/subagents.jsonl",
+  "agent_id": "agent-1",
+  "tool_name": "Read",
+  "tool_input": { "file_path": "/tmp/worktree/src/main.rs" }
+}

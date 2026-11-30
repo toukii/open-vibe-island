@@ -1,0 +1,12 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "PreToolUse",
+  "session_id": "claude-session-tools",
+  "transcript_path": "/tmp/claude/session-tools.jsonl",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "/tmp/demo-repo/src/auth/middleware.ts",
+    "content": "export const guard = () => true;\n"
+  },
+  "tool_use_id": "toolu_pre_2"
+}

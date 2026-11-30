@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "SessionStart",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo",
+  "terminal_app": "kitty",
+  "terminal_tty": "/dev/pts/3"
+}

@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "SessionStart",
+  "session_id": "codex-app-internal",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "terminal_app": "Codex.app",
+  "transcript_path": null
+}

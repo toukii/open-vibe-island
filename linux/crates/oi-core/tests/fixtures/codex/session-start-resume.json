@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "SessionStart",
+  "session_id": "codex-session-resume",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "transcript_path": "/tmp/codex/rollout-2.jsonl",
+  "source": "resume"
+}

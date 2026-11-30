@@ -1,0 +1,274 @@
+//! Port of `Sources/OpenIslandHooks/OpenIslandHooksCLI.swift` for Linux.
+//!
+//! Contract (fail-open, never block the agent):
+//! - Read stdin JSON, decode by `--source` family, forward over the bridge
+//!   socket.
+//! - Only write stdout when the bridge returned a blocking directive for this
+//!   family (Claude permission/PreToolUse or Codex deny/decision JSON).
+//! - Any failure — bridge missing, socket dead, timeout, decode error — exits
+//!   0 with no stdout (a one-line note goes to stderr).
+//! - `OPEN_ISLAND_SKIP_HOOKS=1` (legacy `VIBE_ISLAND_SKIP=1`) delegates the
+//!   child run away from Open Island entirely.
+
+use oi_core::payloads::{
+    ClaudeHookOutput, ClaudeHookPayload, CodexHookOutput, CodexHookPayload, OpenCodeHookPayload,
+};
+use oi_core::transport::{BridgeCommand, BridgeCommandClient, BridgeResponse, write_fd_ignoring_errors};
+use std::io::Read;
+use std::time::Duration;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HookSource {
+    Codex,
+    Claude,
+    Qoder,
+    Qwen,
+    Factory,
+    Droid,
+    Codebuddy,
+    Kimi,
+    Zcode,
+    OpenCode,
+}
+
+impl HookSource {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "qoder" => Some(Self::Qoder),
+            "qwen" => Some(Self::Qwen),
+            "factory" => Some(Self::Factory),
+            "droid" => Some(Self::Droid),
+            "codebuddy" => Some(Self::Codebuddy),
+            "kimi" => Some(Self::Kimi),
+            "zcode" => Some(Self::Zcode),
+            "opencode" => Some(Self::OpenCode),
+            _ => None,
+        }
+    }
+
+    /// Claude-format families share `ClaudeHookPayload` (docs/hooks.md).
+    fn is_claude_format(self) -> bool {
+        matches!(
+            self,
+            Self::Claude | Self::Qoder | Self::Qwen | Self::Factory | Self::Droid | Self::Codebuddy | Self::Kimi | Self::Zcode
+        )
+    }
+
+    /// Stamped onto the wire payload so the bridge resolves the right
+    /// AgentTool (`hookSource`).
+    fn raw_source_string(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Qoder => "qoder",
+            Self::Qwen => "qwen",
+            Self::Factory => "factory",
+            Self::Droid => "droid",
+            Self::Codebuddy => "codebuddy",
+            Self::Kimi => "kimi",
+            Self::Zcode => "zcode",
+            Self::OpenCode => "opencode",
+        }
+    }
+}
+
+fn main() {
+    // Hooks fail open: even a panic path must not wedge the agent. Any error
+    // returns exit code 0 with no stdout.
+    run();
+}
+
+fn run() {
+    if should_skip_hooks() {
+        return;
+    }
+
+    let mut input = Vec::new();
+    if std::io::stdin().read_to_end(&mut input).is_err() || input.is_empty() {
+        return;
+    }
+
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let source = hook_source(&arguments);
+
+    let environment: std::collections::HashMap<String, String> = std::env::vars().collect();
+    let client = BridgeCommandClient::new();
+
+    let result = match source {
+        HookSource::Codex => {
+            let Ok(mut payload) = serde_json::from_slice::<CodexHookPayload>(&input) else {
+                log_stderr("could not decode codex hook payload");
+                return;
+            };
+            if payload.terminal_app.is_none() {
+                payload.terminal_app =
+                    oi_core::payloads::claude::infer_terminal_app(&environment);
+            }
+            let timeout =
+                Duration::from_secs(payload.client_timeout_secs());
+            match client.send(BridgeCommand::ProcessCodexHook(payload), timeout) {
+                Ok(response) => write_family_output(&response, OutputFamily::Codex),
+                Err(error) => {
+                    log_stderr(&format!("bridge unavailable for codex hook: {error}"));
+                    return;
+                }
+            }
+        }
+        HookSource::OpenCode => {
+            // The OpenCode plugin normally talks to the socket itself; this CLI
+            // path exists for debugging and parity tests.
+            let Ok(payload) = serde_json::from_slice::<OpenCodeHookPayload>(&input) else {
+                log_stderr("could not decode opencode hook payload");
+                return;
+            };
+            let timeout = Duration::from_secs(payload.client_timeout_secs());
+            match client.send(BridgeCommand::ProcessOpenCodeHook(payload), timeout) {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    log_stderr(&format!("bridge unavailable for opencode hook: {error}"));
+                    return;
+                }
+            }
+        }
+        // Remaining arms: the Claude-format families (claude + its forks).
+        source => {
+            debug_assert!(source.is_claude_format());
+            let Ok(mut payload) = serde_json::from_slice::<ClaudeHookPayload>(&input) else {
+                log_stderr("could not decode claude hook payload");
+                return;
+            };
+            payload = payload.with_runtime_context(&environment, |_app| (None, None, None));
+            if payload.terminal_app.is_none() {
+                payload.terminal_app =
+                    oi_core::payloads::claude::infer_terminal_app(&environment);
+            }
+            payload.hook_source = Some(source.raw_source_string().to_string());
+            let timeout = Duration::from_secs(payload.client_timeout_secs());
+            match client.send(BridgeCommand::ProcessClaudeHook(payload), timeout) {
+                Ok(response) => write_family_output(&response, OutputFamily::Claude),
+                Err(error) => {
+                    log_stderr(&format!("bridge unavailable for claude hook: {error}"));
+                    return;
+                }
+            }
+        }
+    };
+
+    if let Err(error) = result {
+        log_stderr(&format!("failed to encode directive output: {error}"));
+    }
+}
+
+enum OutputFamily {
+    Claude,
+    Codex,
+}
+
+/// Directive → stdout encoding. `acknowledged` and other families' directives
+/// produce nothing (fail-open contract: only blocking decisions write stdout).
+fn write_family_output(response: &BridgeResponse, family: OutputFamily) -> Result<(), serde_json::Error> {
+    let bytes = match (family, response) {
+        (OutputFamily::Claude, BridgeResponse::ClaudeHookDirective(directive)) => {
+            ClaudeHookOutput::encode(directive)?
+        }
+        (OutputFamily::Codex, BridgeResponse::CodexHookDirective(directive)) => {
+            CodexHookOutput::encode(directive)?
+        }
+        _ => None,
+    };
+    if let Some(bytes) = bytes {
+        // stdout is fd 1; write raw so a closed/broken stdout can't panic.
+        write_fd_ignoring_errors(1, &bytes);
+    }
+    Ok(())
+}
+
+/// `HookSkipConfiguration`: per-process opt-out for delegated controllers.
+fn should_skip_hooks() -> bool {
+    for key in ["OPEN_ISLAND_SKIP_HOOKS", "VIBE_ISLAND_SKIP"] {
+        if let Ok(value) = std::env::var(key) {
+            let normalized = value.trim().to_lowercase();
+            if !normalized.is_empty() && normalized != "0" && normalized != "false" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn hook_source(arguments: &[String]) -> HookSource {
+    let mut index = 0usize;
+    while index < arguments.len() {
+        if arguments[index] == "--source" {
+            if let Some(value) = arguments.get(index + 1) {
+                if let Some(source) = HookSource::parse(value) {
+                    return source;
+                }
+            }
+        }
+        index += 1;
+    }
+    HookSource::Codex
+}
+
+/// `SafeFileDescriptorWriter`: stderr notes must never crash the hook.
+fn log_stderr(message: &str) {
+    let line = format!("[OpenIslandHooks] {message}\n");
+    write_fd_ignoring_errors(2, line.as_bytes());
+}
+
+// HookTimeouts is referenced via payload.client_timeout_secs(); keep the
+// explicit tier constants exercised in the CLI's own docs/tests.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oi_core::transport::HookTimeouts;
+
+    #[test]
+    fn parses_all_sources() {
+        for (raw, expected) in [
+            ("codex", HookSource::Codex),
+            ("claude", HookSource::Claude),
+            ("qoder", HookSource::Qoder),
+            ("qwen", HookSource::Qwen),
+            ("factory", HookSource::Factory),
+            ("droid", HookSource::Droid),
+            ("codebuddy", HookSource::Codebuddy),
+            ("kimi", HookSource::Kimi),
+            ("zcode", HookSource::Zcode),
+            ("opencode", HookSource::OpenCode),
+        ] {
+            assert_eq!(HookSource::parse(raw), Some(expected), "source {raw}");
+        }
+        assert_eq!(HookSource::parse("unknown"), None);
+    }
+
+    #[test]
+    fn claude_fork_sources_share_claude_format() {
+        for source in [HookSource::Qoder, HookSource::Droid, HookSource::Zcode] {
+            assert!(source.is_claude_format());
+        }
+        assert!(!HookSource::Codex.is_claude_format());
+    }
+
+    #[test]
+    fn default_source_is_codex_like_reference() {
+        let args = vec!["--other".to_string()];
+        assert_eq!(hook_source(&args), HookSource::Codex);
+        let args = vec![
+            "--source".to_string(),
+            "kimi".to_string(),
+        ];
+        assert_eq!(hook_source(&args), HookSource::Kimi);
+    }
+
+    #[test]
+    fn timeout_tiers_match_hooks_doc() {
+        // docs/hooks.md "Timeout Policy"
+        assert_eq!(HookTimeouts::DEFAULT_SECS, 45);
+        assert_eq!(HookTimeouts::CODEX_INTERACTIVE_SECS, 60 * 60);
+        assert_eq!(HookTimeouts::CLAUDE_INTERACTIVE_SECS, 24 * 60 * 60);
+    }
+}

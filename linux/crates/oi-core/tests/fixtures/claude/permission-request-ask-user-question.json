@@ -1,0 +1,28 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "claude-session-question",
+  "tool_name": "AskUserQuestion",
+  "tool_input": {
+    "questions": [
+      {
+        "question": "Which environment?",
+        "header": "Env",
+        "multiSelect": false,
+        "options": [
+          { "label": "Production", "description": "Use production" },
+          { "label": "Staging", "description": "Use staging" }
+        ]
+      },
+      {
+        "question": "Which checks?",
+        "header": "Checks",
+        "multiSelect": true,
+        "options": [
+          { "label": "Unit tests", "description": "Run unit tests" },
+          { "label": "Lint", "description": "Run linter" }
+        ]
+      }
+    ]
+  }
+}

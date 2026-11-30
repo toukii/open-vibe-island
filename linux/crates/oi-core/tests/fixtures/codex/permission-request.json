@@ -1,0 +1,15 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "codex-session-start",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "transcript_path": "/tmp/codex/rollout-1.jsonl",
+  "tool_name": "shell",
+  "tool_input": {
+    "command": "git push --force origin main",
+    "description": "Force-push the branch"
+  },
+  "tool_use_id": "call_2",
+  "turn_id": "turn-1"
+}

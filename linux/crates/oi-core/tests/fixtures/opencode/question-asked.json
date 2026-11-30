@@ -1,0 +1,17 @@
+{
+  "hook_event_name": "QuestionAsked",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo",
+  "question_id": "q-1",
+  "questions": [
+    {
+      "question": "Which environment?",
+      "header": "Env",
+      "multi_select": false,
+      "options": [
+        { "label": "Production", "description": "Use production" },
+        { "label": "Staging", "description": "Use staging" }
+      ]
+    }
+  ]
+}

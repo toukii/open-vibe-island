@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "Notification",
+  "session_id": "claude-session-notify",
+  "transcript_path": "/tmp/claude/notify.jsonl",
+  "title": "Claude",
+  "message": "Claude needs your permission to use Bash"
+}

@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "StopFailure",
+  "session_id": "claude-session-stop",
+  "transcript_path": "/tmp/claude/stop.jsonl",
+  "error": "The turn ended with an error.",
+  "is_interrupt": false
+}
