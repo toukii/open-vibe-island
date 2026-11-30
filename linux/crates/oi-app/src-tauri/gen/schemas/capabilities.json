@@ -1,1 +1,1 @@
-{}
+{"default":{"identifier":"default","description":"Core permissions for the static pill webview: event listen/emit so window.__TAURI__.event can receive session-snapshot pushes.","local":true,"windows":["main"],"permissions":["core:default"]}}

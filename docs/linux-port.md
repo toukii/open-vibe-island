@@ -1,7 +1,7 @@
 # Linux 版移植：架构决策记录（ADR）
 
-状态：Sprint 0 完成 · 2026-11-30 · 负责人：developer（壳工程）
-上游计划：`build-plan.md`（Sprint 0 章节 + 风险清单 R1/R2/R3）
+状态：Sprint 2 完成 · 2026-12-01 · 负责人：developer（壳工程）
+上游计划：`build-plan.md`（Sprint 0/2 章节 + 风险清单 R1/R2/R3）
 视觉规格：`research-report.md` §2（墨色 `#0d0d0f` / 纸色 `#f1ead9` / 圆角 22 /
 V6ClosedPillShape 平顶 + 底部半圆药丸）
 
@@ -122,3 +122,44 @@ scale≠1 需实测 GDK geometry 语义。
   缺陷，文档标注）；
 - Tauri release 构建（custom-protocol feature）未验证，S2 打包时覆盖；
 - `cargo clippy` 未跑（S1 与 oi-core 一并建立 lint 基线）。
+
+---
+
+## Sprint 2 — 药丸活起来（真实数据驱动的收起态）
+
+### ADR-5：webview 维持静态 ui/（withGlobalTauri，不引入 Vite/Svelte）
+
+**决定**：S2 的数据驱动收起态继续用 S0 的**纯静态 `linux/ui/`**（HTML/CSS/JS，
+无 node_modules、无构建链），webview 侧通过 `tauri.conf.json` 的
+`withGlobalTauri: true` 暴露的 `window.__TAURI__` 订阅
+`session-snapshot` 事件并渲染。**范围内推翻 ADR-1 的「S2 引入 Svelte 5 +
+Vite」预告**：ADR-1 其余结论不动摇。
+
+**理由**：
+1. 收起态是一个固定 340×38 的单 surface，DOM 节点 ≤ 20 个——组件框架在这
+   个体量上只增加工具链与评审面，不减少代码（pill.js 约 200 行原生 JS）；
+2. 无构建链 = `frontendDist` 继续直指 `ui/` 目录，改 CSS/JS 刷新即生效，
+   Tauri 打包路径与 S0 完全一致，不新增 `ui/dist` 产物管理；
+3. 本机评审与真机验证链路（cargo run + hyprctl）不依赖 npm 生态，CN 网络
+   下少一个依赖面；
+4. S3 展开态若需要真正的组件化（列表行、morph surface），再评估引入——
+   `pill.js` 的渲染函数按「snapshot in, DOM out」写，迁移成本可控。
+
+**实现形态**：
+- Rust 侧 `crates/oi-app/src-tauri/src/snapshot.rs`：`SessionState` →
+  快照 JSON（每会话 id/tool/brand/phase/attention/title/summary/updated at/
+  age + 聚合 barsMode/label/counts/overflow），语义逐条对齐
+  `AppModel.swift`（islandClosedMode / agentsGridCell /
+  _agentsGridObservedSequence / islandClosedSpotlight）；
+- Rust 侧 `bridge_daemon.rs`：内嵌 bridge daemon——accept 循环跑在
+  `tauri::async_runtime::spawn_blocking`（app 自带 tokio 运行时）上，复用
+  oi-core `BridgeListener` + `BridgeCore` 翻译层；hook CLI 连入 → 命令翻译
+  成 AgentEvent → reducer 应用 → 快照 emit 到 webview；每 client 一个
+  `std::thread` 读循环；observer 广播走已注册 client 流（oi-bridge-dump
+  可直接作为观察者接在 app 上做旁路验证）；30s 定时重推刷新 age 徽标
+  （对应参考实现的 30s TimelineView 语义）；
+- webview 能力：新增 `capabilities/default.json`（core:default，仅 main
+  窗口）——`__TAURI__.event.listen` 属于 core 权限面，显式声明而非依赖
+  隐式回退；
+- `ui_probe` invoke 命令：webview 渲染后回报一行摘要进 app 日志，作为
+  「hook payload → reducer → 快照 → 渲染」端到端证据链的最后一环。

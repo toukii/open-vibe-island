@@ -1,10 +1,14 @@
 /*
- * Open Island collapsed pill — Sprint 0 static visuals.
+ * Open Island collapsed pill — S2 live visuals.
  *
- * Palette and shape follow the research-report §2 spec:
+ * Palette and geometry follow research-report §2 (V6NotchContent.swift,
+ * UnifiedBars.swift — both read-only Swift reference):
  *   ink   #0d0d0f  (V6Palette.ink)
  *   paper #f1ead9  (V6Palette.paper)
  *   V6ClosedPillShape: flat top + bottom semicircle (r = height / 2 = 19px).
+ *
+ * The pill background is plain CSS in this commit; the SVG path port of
+ * V6ClosedPillShape + hover spring land with shapes/pill-path.js.
  */
 
 :root {
@@ -30,39 +34,197 @@ body {
   border: 1px solid var(--hairline);
   /* Flat top, bottom half-circle per V6ClosedPillShape. */
   border-radius: 0 0 19px 19px;
+  /* S0 note: the mac island's drop shadow is omitted — it would be clipped
+     by the 340x38 surface. */
   display: flex;
   align-items: center;
-  justify-content: center;
 }
 
 /*
- * UnifiedBars static idle pose — 24x24, three rounded bars.
- * The drop shadow of the mac island is omitted here: it would be clipped
- * by the 340x38 surface; the window grows in S2/S3 when surfaces change.
+ * External-mode layout: pad = height/2 (19px) left/right, matching
+ * V6ClosedPill.externalBody so content clears the bottom corner curves.
  */
+.pill-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0 19px;
+  box-sizing: border-box;
+}
+
+.flex-gap {
+  flex: 1 1 auto;
+  min-width: 6px; /* V6ClosedPill innerGap */
+}
+
+/* ---------------------------------------------------------------------------
+ * Center label (V6CenterLabelView: 11.5pt medium monospace, single line)
+ * ------------------------------------------------------------------------- */
+
+.label {
+  font-family: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--paper);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: 6px;
+  max-width: 200px;
+}
+
+.label:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * UnifiedBars port — 24×24 box, 3 bars of width 2.5 centered on columns
+ * x = 5.25 / 10.75 / 16.25, vertically centered at y = 12, rounded pills.
+ *
+ * State poses from UnifiedBars.swift Column table:
+ *   column  idleH  waveCycle     waveDelay  waitH
+ *   1       3      [4, 12, 4]    0.00s      10
+ *   2       5      [6, 14, 6]    0.15s      0 (hidden)
+ *   3       3      [4, 10, 4]    0.30s      10
+ *
+ * Animations replace the reference's CAKeyframeAnimation layers:
+ * - running: scaleY around the bar center, ease-in-out per segment, 0.9s
+ *   loop, per-column delays; values = cycle[0]/max, 1, cycle[0]/max.
+ * - waiting: outer bars (h=10) pulse opacity 0.55→1→0.55 over 1.8s; the
+ *   right bar starts half a cycle late (delay 0.9s), the middle is hidden.
+ * - idle: static 3/5/3 bars, no animation.
+ * ------------------------------------------------------------------------- */
+
 .bars {
+  position: relative;
   width: 24px;
   height: 24px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 3px;
+  flex: none;
 }
 
 .bar {
-  width: 3.5px;
-  border-radius: 2px;
+  position: absolute;
+  width: 2.5px;
+  border-radius: 1.25px;
   background: var(--paper);
 }
 
-.bar-1 {
-  height: 10px;
+.bar-1 { left: 5.25px; }
+.bar-2 { left: 10.75px; }
+.bar-3 { left: 16.25px; }
+
+/* idle pose */
+.bars[data-mode="idle"] .bar-1 { top: 10.5px; height: 3px; }
+.bars[data-mode="idle"] .bar-2 { top: 9.5px; height: 5px; }
+.bars[data-mode="idle"] .bar-3 { top: 10.5px; height: 3px; }
+
+/* running: base height = wave max, scaleY keyframes */
+.bars[data-mode="running"] .bar-1 {
+  top: 6px; height: 12px;
+  animation: bars-run-1 0.9s ease-in-out 0s infinite;
+}
+.bars[data-mode="running"] .bar-2 {
+  top: 5px; height: 14px;
+  animation: bars-run-2 0.9s ease-in-out 0.15s infinite;
+}
+.bars[data-mode="running"] .bar-3 {
+  top: 7px; height: 10px;
+  animation: bars-run-3 0.9s ease-in-out 0.3s infinite;
 }
 
-.bar-2 {
-  height: 17px;
+@keyframes bars-run-1 {
+  0%, 100% { transform: scaleY(0.3333); }
+  50%      { transform: scaleY(1); }
 }
 
-.bar-3 {
-  height: 24px;
+@keyframes bars-run-2 {
+  0%, 100% { transform: scaleY(0.4286); }
+  50%      { transform: scaleY(1); }
+}
+
+@keyframes bars-run-3 {
+  0%, 100% { transform: scaleY(0.4); }
+  50%      { transform: scaleY(1); }
+}
+
+/* waiting: outer bars breathe, middle hidden */
+.bars[data-mode="waiting"] .bar-1 {
+  top: 7px; height: 10px;
+  animation: bars-wait 1.8s ease-in-out 0s infinite;
+}
+.bars[data-mode="waiting"] .bar-2 { display: none; }
+.bars[data-mode="waiting"] .bar-3 {
+  top: 7px; height: 10px;
+  animation: bars-wait 1.8s ease-in-out 0.9s infinite;
+}
+
+@keyframes bars-wait {
+  0%, 100% { opacity: 0.55; }
+  50%      { opacity: 1; }
+}
+
+/* ---------------------------------------------------------------------------
+ * AgentsGrid port (AgentsGridBody / AgentsGridTileView):
+ * - balancedRows(n) hand-tuned row distribution (see pill.js);
+ * - geometry: ≥3 rows → 6px cells / 1.5px gap / 1px radius, else
+ *   8px / 2px / 1.5px;
+ * - running = brand color at full opacity, idle = brand color at 22%,
+ *   waiting = 0.35↔1 breathing pulse (ease-in-out 0.7s autoreverse);
+ * - >9 sessions collapse to 7 tiles + one "+N" overflow tile.
+ * ------------------------------------------------------------------------- */
+
+.grid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: none;
+}
+
+.grid-row {
+  display: flex;
+}
+
+.cell {
+  display: block;
+  box-sizing: border-box;
+}
+
+.grid[data-rows="1"], .grid[data-rows="2"] { gap: 2px; }
+.grid[data-rows="1"] .cell,
+.grid[data-rows="2"] .cell {
+  width: 8px;
+  height: 8px;
+  border-radius: 1.5px;
+}
+
+.grid[data-rows="3"] { gap: 1.5px; }
+.grid[data-rows="3"] .cell {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+}
+
+.cell.state-running { opacity: 1; }
+.cell.state-idle { opacity: 0.22; }
+
+.cell.state-waiting {
+  animation: cell-pulse 0.7s ease-in-out infinite alternate;
+}
+
+@keyframes cell-pulse {
+  from { opacity: 0.35; }
+  to   { opacity: 1; }
+}
+
+.cell.overflow {
+  background: rgba(241, 234, 217, 0.14);
+  color: var(--paper);
+  font-family: ui-monospace, "JetBrains Mono", Menlo, monospace;
+  font-weight: 700;
+  font-size: 5px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
 }

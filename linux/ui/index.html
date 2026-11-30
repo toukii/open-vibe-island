@@ -7,17 +7,30 @@
   </head>
   <body>
     <!--
-      Collapsed pill (Sprint 0 static placeholder).
+      Collapsed pill (S2: live data-driven).
       Geometry must match tauri.conf.json windows[0] and
       platform/layer_shell.rs WINDOW_LOGICAL_* constants: 340x38.
+
+      Layout mirrors the reference V6ClosedPill external mode:
+      [UnifiedBars glyph] [center label] ....... [AgentsGrid | ×N badge].
+
+      Static page, no build chain: state arrives on the `session-snapshot`
+      Tauri event and is rendered by pill.js via window.__TAURI__
+      (decision + rationale: docs/linux-port.md ADR-5).
     -->
-    <div class="pill">
-      <!-- UnifiedBars idle pose, static placeholder (animation lands in S2) -->
-      <div class="bars" aria-hidden="true">
-        <span class="bar bar-1"></span>
-        <span class="bar bar-2"></span>
-        <span class="bar bar-3"></span>
+    <div class="pill" id="pill">
+      <div class="pill-row">
+        <!-- UnifiedBars port: idle / running / waiting poses + animations -->
+        <div class="bars" id="bars" data-mode="idle" aria-hidden="true">
+          <span class="bar bar-1"></span>
+          <span class="bar bar-2"></span>
+          <span class="bar bar-3"></span>
+        </div>
+        <div class="label" id="label"></div>
+        <div class="flex-gap"></div>
+        <div class="grid" id="grid"></div>
       </div>
     </div>
+    <script src="pill.js"></script>
   </body>
 </html>

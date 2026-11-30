@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+oi-core = { path = "../../oi-core" }
 
 # UPSTREAM BREAKAGE WORKAROUND (2026-11, remove once tauri ships a fix):
 # tauri-macros >= 2.7.0 emit an (unreachable) match arm referencing

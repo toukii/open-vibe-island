@@ -2283,6 +2283,7 @@ dependencies = [
  "gdk",
  "gtk",
  "gtk-layer-shell",
+ "oi-core",
  "serde",
  "serde_json",
  "tauri",

@@ -1,0 +1,269 @@
+//! Embedded bridge daemon (build-plan S2): the Tauri app owns the socket.
+//!
+//! Reuses the oi-core transport ([`oi_core::BridgeListener`], newline-JSON
+//! envelopes) and translation layer ([`oi_core::BridgeCore`]) so hook CLIs
+//! connect exactly as they would to the standalone debug daemon — same wire
+//! format, same approval state machine, same fail-open contract.
+//!
+//! Threading model (S2 task book: "tokio 任务监听 bridge.sock"):
+//! - The accept loop runs as a **tokio blocking task** via
+//!   `tauri::async_runtime::spawn_blocking` (the bundled tokio runtime) —
+//!   the loop is 100% blocking I/O, so a blocking task is the honest shape.
+//! - Each accepted client gets a dedicated `std::thread` reader (hook clients
+//!   are short-lived, observer clients stream for their process lifetime).
+//! - Snapshot pushes happen on whichever thread observed the change: events
+//!   are applied inside `BridgeCore` under its mutex, and `app.emit` is
+//!   thread-safe from any thread.
+//!
+//! Every broadcast event updates the reducer's state (that IS `emit`), and
+//! the state store re-derives the pill snapshot and pushes it to the webview
+//! (`session-snapshot` event). A 30 s ticker re-pushes so relative age stays
+//! fresh without new events (the reference drives the same refresh with a
+//! 30 s `TimelineView`).
+
+use crate::snapshot::{build_snapshot, GridTickets};
+use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
+use oi_core::events::Timestamp;
+use oi_core::transport::{
+    BridgeCodec, BridgeEnvelope, BridgeHello, BridgeListener, write_all_fd,
+};
+use std::collections::HashMap;
+use std::io::Read;
+use std::os::unix::io::AsRawFd;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+/// Tauri event the webview subscribes to (`window.__TAURI__.event.listen`).
+pub const SNAPSHOT_EVENT: &str = "session-snapshot";
+
+/// Age-refresh cadence; mirrors the reference's 30 s TimelineView.
+const AGE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+type ClientStream = UnixStream;
+
+/// Shared daemon state: the translation layer/reducer, the grid slot tickets,
+/// and every connected client's stream (hook clients get responses addressed
+/// to them, observers get event broadcasts).
+struct BridgeHost {
+    core: Mutex<BridgeCore>,
+    tickets: Mutex<GridTickets>,
+    clients: Mutex<HashMap<u64, Arc<Mutex<ClientStream>>>>,
+}
+
+impl BridgeHost {
+    fn client_stream(&self, id: u64) -> Option<Arc<Mutex<ClientStream>>> {
+        self.clients
+            .lock()
+            .expect("clients mutex poisoned")
+            .get(&id)
+            .cloned()
+    }
+
+    fn register_client(&self, id: u64, stream: Arc<Mutex<ClientStream>>) {
+        self.clients
+            .lock()
+            .expect("clients mutex poisoned")
+            .insert(id, stream);
+    }
+
+    fn remove_client(&self, id: u64) {
+        self.clients
+            .lock()
+            .expect("clients mutex poisoned")
+            .remove(&id);
+    }
+}
+
+/// Starts the daemon + the 30 s age-refresh ticker. Never panics: a bind
+/// failure (stale socket held by a live second instance, permission trouble)
+/// degrades to "no live data" and logs; the pill still renders.
+pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
+    // Bind eagerly so startup races (two instances) surface immediately in
+    // the log before the accept loop is handed to the background task.
+    let listener = match BridgeListener::bind(&socket_path) {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!(
+                "[open-island] bridge daemon disabled (bind {} failed: {error})",
+                socket_path.display()
+            );
+            return;
+        }
+    };
+    eprintln!(
+        "[open-island] bridge daemon listening on {}",
+        listener.socket_path().display()
+    );
+
+    let host = Arc::new(BridgeHost {
+        core: Mutex::new(BridgeCore::new()),
+        tickets: Mutex::new(GridTickets::default()),
+        clients: Mutex::new(HashMap::new()),
+    });
+
+    // Initial push: the (empty) snapshot tells the webview the store is live.
+    push_snapshot(&app, &host);
+
+    // Accept loop — a tokio blocking task on the app's bundled runtime.
+    let loop_host = Arc::clone(&host);
+    let task_app = app.clone();
+    let accept_task = tauri::async_runtime::spawn_blocking(move || {
+        loop {
+            let Ok((stream, _info)) = listener.accept() else {
+                continue;
+            };
+            let client_id = next_client_id();
+            let client_stream = Arc::new(Mutex::new(stream));
+            loop_host.register_client(client_id.0, Arc::clone(&client_stream));
+
+            // BridgeServer.configureClient: hello is the first envelope on
+            // every accepted connection. A failed hello write drops into the
+            // per-client loop, which cleans the client up on EOF.
+            if let Ok(hello) =
+                BridgeCodec::encode_line(&BridgeEnvelope::Hello(BridgeHello::default()))
+            {
+                let guard = client_stream.lock().expect("client mutex poisoned");
+                let _ = write_all_fd(guard.as_raw_fd(), &hello);
+            }
+
+            let host = Arc::clone(&loop_host);
+            let app = task_app.clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("oi-bridge-client".into())
+                .spawn(move || serve_client(app, host, client_id, client_stream))
+            {
+                eprintln!("[open-island] client thread spawn failed: {error}");
+                loop_host.remove_client(client_id.0);
+            }
+        }
+    });
+
+    // Surface a panic in the accept loop instead of failing silently.
+    tauri::async_runtime::spawn(async move {
+        let join_result = accept_task.await;
+        if join_result.is_err() {
+            eprintln!("[open-island] bridge accept loop crashed: {join_result:?}");
+        }
+    });
+
+    // 30 s ticker: age badges refresh without new events. A plain blocking
+    // thread is enough — there is nothing async to await here.
+    let ticker_host = Arc::clone(&host);
+    let _ticker = std::thread::Builder::new()
+        .name("oi-age-ticker".into())
+        .spawn(move || loop {
+            std::thread::sleep(AGE_REFRESH_INTERVAL);
+            push_snapshot(&app, &ticker_host);
+        });
+}
+
+fn next_client_id() -> ClientId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    ClientId(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Per-client read loop: decode command envelopes, drive the core, write the
+/// addressed responses on the client's own stream, broadcast events to every
+/// connected client (observers — hook clients disconnect after the response).
+fn serve_client(
+    app: AppHandle,
+    host: Arc<BridgeHost>,
+    client_id: ClientId,
+    stream: Arc<Mutex<ClientStream>>,
+) {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut scan_cursor = 0usize;
+    let mut chunk = [0u8; 8_192];
+
+    loop {
+        let read = {
+            let mut guard = stream.lock().expect("client mutex poisoned");
+            guard.read(&mut chunk)
+        };
+        let read = match read {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        buffer.extend_from_slice(&chunk[..read]);
+
+        let envelopes = match BridgeCodec::decode_lines(&mut buffer, &mut scan_cursor) {
+            Ok(envelopes) => envelopes,
+            Err(_) => break, // malformed envelope → drop the client (Swift behavior)
+        };
+
+        let mut handled_any = false;
+        for envelope in envelopes {
+            let BridgeEnvelope::Command(command) = envelope else {
+                continue;
+            };
+            let actions = {
+                let mut core = host.core.lock().expect("bridge core mutex poisoned");
+                core.handle_command(client_id, *command, Timestamp::now())
+            };
+            handled_any = true;
+            dispatch_actions(&host, &actions);
+        }
+
+        if handled_any {
+            // The reducer state moved; push the derived snapshot.
+            push_snapshot(&app, &host);
+        }
+    }
+
+    {
+        let mut core = host.core.lock().expect("bridge core mutex poisoned");
+        core.handle_disconnect(client_id);
+    }
+    host.remove_client(client_id.0);
+}
+
+/// Writes responses to their addressed clients and event broadcasts to every
+/// connected client. Addressed clients that already disconnected are skipped
+/// (their pending state was released by `handle_disconnect`).
+fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
+    if !actions.broadcast.is_empty() {
+        let mut event_envelopes = Vec::new();
+        for event in &actions.broadcast {
+            if let Ok(envelope) =
+                BridgeCodec::encode_line(&BridgeEnvelope::Event(Box::new(event.clone())))
+            {
+                event_envelopes.push(envelope);
+            }
+        }
+        let clients = host.clients.lock().expect("clients mutex poisoned");
+        for client in clients.values() {
+            let guard = client.lock().expect("client mutex poisoned");
+            for envelope in &event_envelopes {
+                // Fire-and-forget: a dead client's stream error is its read
+                // loop's EOF/cleanup problem, not ours.
+                let _ = write_all_fd(guard.as_raw_fd(), envelope);
+            }
+        }
+    }
+
+    for (client_id, response) in &actions.responses {
+        let Some(client) = host.client_stream(client_id.0) else {
+            continue;
+        };
+        if let Ok(envelope) = BridgeCodec::encode_line(&BridgeEnvelope::Response(response.clone())) {
+            let guard = client.lock().expect("client mutex poisoned");
+            let _ = write_all_fd(guard.as_raw_fd(), &envelope);
+        }
+    }
+}
+
+/// Rebuilds the pill snapshot from the reducer state and emits it to the
+/// webview. Cheap (a handful of sessions) and idempotent.
+fn push_snapshot(app: &AppHandle, host: &BridgeHost) {
+    let snapshot = {
+        let core = host.core.lock().expect("bridge core mutex poisoned");
+        let mut tickets = host.tickets.lock().expect("tickets mutex poisoned");
+        build_snapshot(&core.state, &mut tickets, Timestamp::now())
+    };
+    if let Err(error) = app.emit(SNAPSHOT_EVENT, &snapshot) {
+        eprintln!("[open-island] snapshot emit failed: {error}");
+    }
+}
