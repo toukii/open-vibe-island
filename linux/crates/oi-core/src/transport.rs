@@ -734,8 +734,18 @@ impl BridgeListener {
 
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
+                // Tighten permissions ONLY on a directory this call created.
+                // The /tmp fallback path (`/tmp/open-island-<uid>-bridge.sock`)
+                // has `/tmp` as its parent: chmod 0700 on it fails with EPERM
+                // (root-owned) — which used to make the whole fallback path
+                // unusable — and for `$XDG_RUNTIME_DIR` itself it would lock
+                // the user out of their own runtime dir. Pre-existing dirs
+                // keep whatever mode they already have.
+                let parent_is_new = !parent.exists();
                 std::fs::create_dir_all(parent)?;
-                set_dir_permissions_0700(parent)?;
+                if parent_is_new {
+                    set_dir_permissions_0700(parent)?;
+                }
             }
         }
 
@@ -905,5 +915,77 @@ mod tests {
         // is exercised end-to-end in the smoke test via OPEN_ISLAND_SOCKET_PATH).
         let location = BridgeSocketLocation::from_path("/tmp/custom.sock");
         assert_eq!(location.path().to_str(), Some("/tmp/custom.sock"));
+    }
+
+    fn directory_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode()
+    }
+
+    /// Regression: binding into a PRE-EXISTING directory must not chmod it.
+    /// The /tmp fallback path used to fail with EPERM because bind() set
+    /// 0700 on root-owned /tmp; it must now succeed and leave /tmp alone.
+    #[test]
+    fn bind_into_preexisting_directory_keeps_its_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "oi-bind-existing-{}-{}",
+            std::process::id(),
+            Timestamp::now().as_millis()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        // A mode WE do not own the decision to change: 0755. If bind() chmods
+        // it (the old behavior), this assertion catches the regression.
+        std::fs::set_permissions(&dir, {
+            use std::os::unix::fs::PermissionsExt;
+            let mut p = std::fs::metadata(&dir).unwrap().permissions();
+            p.set_mode(0o755);
+            p
+        })
+        .unwrap();
+        let mode_before = directory_mode(&dir);
+
+        let socket = dir.join("bridge.sock");
+        let listener = BridgeListener::bind(&socket).expect("bind into existing dir must succeed");
+        assert!(socket.exists());
+        assert_eq!(directory_mode(&dir), mode_before, "existing dir mode must be untouched");
+        drop(listener);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// The actual /tmp fallback shape: parent is the system /tmp itself
+    /// (root-owned, sticky). bind() must succeed there and must not attempt
+    /// (or need) a chmod on it.
+    #[test]
+    fn bind_into_system_tmp_fallback_succeeds() {
+        let tmp = std::env::temp_dir();
+        let mode_before = directory_mode(&tmp);
+        let socket = tmp.join(format!("oi-bind-tmp-{}-{}.sock", std::process::id(), Timestamp::now().as_millis()));
+
+        let listener = BridgeListener::bind(&socket).expect("bind with /tmp parent must not fail");
+        assert!(socket.exists());
+        assert_eq!(directory_mode(&tmp), mode_before, "/tmp mode must be untouched");
+        drop(listener);
+        let _ = std::fs::remove_file(&socket);
+    }
+
+    /// Directories this call CREATES are still tightened to 0700 (R4:
+    /// per-user private bridge dir).
+    #[test]
+    fn bind_creates_missing_directory_with_0700() {
+        let base = std::env::temp_dir().join(format!(
+            "oi-bind-fresh-{}-{}",
+            std::process::id(),
+            Timestamp::now().as_millis()
+        ));
+        let dir = base.join("open-island");
+        let socket = dir.join("bridge.sock");
+
+        let listener = BridgeListener::bind(&socket).expect("bind must create the parent dir");
+        assert!(socket.exists());
+        assert_eq!(directory_mode(&dir) & 0o777, 0o700, "created bridge dir must be 0700");
+        drop(listener);
+        let _ = std::fs::remove_file(&socket);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
