@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "claude-session-prompt",
+  "transcript_path": "/tmp/claude/session-prompt.jsonl",
+  "prompt": "Fix the flaky auth tests."
+}

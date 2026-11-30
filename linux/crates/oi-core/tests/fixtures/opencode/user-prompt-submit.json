@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo",
+  "prompt": "Refactor the auth module."
+}

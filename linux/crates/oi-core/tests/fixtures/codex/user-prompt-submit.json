@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "codex-session-start",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "transcript_path": "/tmp/codex/rollout-1.jsonl",
+  "prompt": "Please fix jumping"
+}

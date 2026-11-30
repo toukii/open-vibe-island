@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "SessionStart",
+  "session_id": "claude-session-start",
+  "transcript_path": "/tmp/claude/session-start.jsonl",
+  "permission_mode": "default",
+  "model": "claude-sonnet-4-5",
+  "source": "startup"
+}

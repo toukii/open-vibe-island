@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo",
+  "last_assistant_message": "Refactored the auth module and all tests pass."
+}

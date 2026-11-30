@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "Stop",
+  "session_id": "claude-session-stop",
+  "transcript_path": "/tmp/claude/stop.jsonl",
+  "stop_hook_active": false,
+  "last_assistant_message": "Fixed the flaky auth test and verified locally."
+}

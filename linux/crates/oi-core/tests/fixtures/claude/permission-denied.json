@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PermissionDenied",
+  "session_id": "claude-session-1",
+  "tool_name": "Bash",
+  "tool_input": { "command": "rm -rf /" },
+  "error": "User rejected the command."
+}

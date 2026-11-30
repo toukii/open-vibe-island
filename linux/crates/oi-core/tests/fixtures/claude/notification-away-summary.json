@@ -1,0 +1,7 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "Notification",
+  "session_id": "claude-away-summary",
+  "subtype": "away_summary",
+  "message": "Claude produced an away summary."
+}

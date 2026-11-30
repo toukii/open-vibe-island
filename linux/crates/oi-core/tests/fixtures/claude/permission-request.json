@@ -1,0 +1,8 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "claude-session-1",
+  "tool_name": "Bash",
+  "tool_input": { "command": "ls -la" },
+  "tool_use_id": "tool-use-1"
+}

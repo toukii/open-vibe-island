@@ -1,0 +1,9 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PostToolUse",
+  "session_id": "claude-session-1",
+  "tool_name": "Bash",
+  "tool_input": { "command": "ls -la" },
+  "tool_use_id": "tool-use-1",
+  "tool_response": { "stdout": "src tests Cargo.toml", "exit_code": 0 }
+}

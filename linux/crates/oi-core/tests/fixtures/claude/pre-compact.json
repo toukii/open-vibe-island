@@ -1,0 +1,6 @@
+{
+  "cwd": "/tmp/worktree",
+  "hook_event_name": "PreCompact",
+  "session_id": "claude-session-compact-event",
+  "transcript_path": "/tmp/claude/compact.jsonl"
+}

@@ -1,0 +1,20 @@
+{
+  "cwd": "/tmp/demo-repo",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "claude-session-suggest",
+  "tool_name": "Write",
+  "tool_input": { "file_path": "/tmp/demo-repo/src/main.ts", "content": "console.log(1);" },
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "destination": "projectSettings",
+      "rules": [{ "toolName": "Write", "ruleContent": "/tmp/demo-repo/**" }],
+      "behavior": "allow"
+    },
+    {
+      "type": "setMode",
+      "destination": "session",
+      "mode": "acceptEdits"
+    }
+  ]
+}

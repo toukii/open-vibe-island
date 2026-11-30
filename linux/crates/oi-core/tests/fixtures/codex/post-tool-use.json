@@ -1,0 +1,12 @@
+{
+  "cwd": "/tmp/project",
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-session-start",
+  "model": "gpt-5-codex",
+  "permission_mode": "default",
+  "transcript_path": "/tmp/codex/rollout-1.jsonl",
+  "tool_name": "shell",
+  "tool_input": { "command": "cargo test -q" },
+  "tool_response": { "output": "test result: ok. 12 passed", "exit_code": 0 },
+  "turn_id": "turn-1"
+}

@@ -1,0 +1,7 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "opencode-session-1",
+  "cwd": "/tmp/repo",
+  "tool_name": "read",
+  "tool_input": "{\"path\":\"src/auth.ts\"}"
+}
