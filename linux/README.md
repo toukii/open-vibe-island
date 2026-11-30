@@ -131,3 +131,31 @@ registry = "sparse+https://rsproxy.cn/index/"
 ```
 
 构建完成后删除该文件，避免把它带进提交。
+
+## Sprint 2 运行与验证基线（2026-12-01）
+
+### 运行
+
+```sh
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig"   # 构建：gtk-layer-shell 的 .pc 在 ~/.local
+export LD_LIBRARY_PATH="$HOME/.local/lib"             # 运行：同上，libgtk-layer-shell.so.0
+export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-1
+cd linux && cargo run -p oi-app
+```
+
+### 常驻 RSS 基线（已知代价，R7）
+
+- debug 构建常驻 RSS ≈ **173 MB**（webkit webview 为主），release 构建待 S7 复测。
+
+### Hooks 注册说明
+
+- managed hooks（`oi-hooks --source claude`）注册于两处：
+  1. `~/.claude/settings.json`（标准路径）
+  2. `~/.local/state/omarchy/agents/accounts/claude/glm/settings.json`
+     —— omarchy 通过 `CLAUDE_CONFIG_DIR` 把 claude 指到 per-account 配置，
+     实际生效的是这一处；两者均已备份 `*.bak-open-island-s2`。
+- **PermissionRequest 刻意未注册**（S2 无审批 UI，注册会使 claude 阻塞到
+  超时）；S4 落审批闭环时补。
+- 事件清单：UserPromptSubmit / SessionStart / SessionEnd / Stop /
+  StopFailure / SubagentStart / SubagentStop / Notification(*) /
+  PreToolUse(*) / PostToolUse(*)。

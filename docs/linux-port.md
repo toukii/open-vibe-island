@@ -163,3 +163,17 @@ Vite」预告**：ADR-1 其余结论不动摇。
   隐式回退；
 - `ui_probe` invoke 命令：webview 渲染后回报一行摘要进 app 日志，作为
   「hook payload → reducer → 快照 → 渲染」端到端证据链的最后一环。
+
+### Sprint 2 验证记录（真机，2026-12-01）
+
+- 真实 `claude -p` 任务全生命周期：hooks 触发 → oi-hooks 入 socket → bridge
+  翻译 → ui-render 日志可见该会话格子 `claudeCode:running` →
+  `claudeCode:completed`（多会话并列时 cells 列表正确增长）。
+- 真机排障记录：本机 omarchy 环境设 `CLAUDE_CONFIG_DIR` 指向 per-account
+  配置，`~/.claude/settings.json` 的 hooks 不生效——managed hooks 需写入
+  `~/.local/state/omarchy/agents/accounts/claude/glm/settings.json`。
+  排查手段：探针 hook（写文件）+ `--settings` 显式对照，已定位并双写。
+- RSS 基线 173 MB（debug），已记入 linux/README.md。
+- 已知瑕疵：oi-app 被 SIGTERM 后 Hyprland 偶发残留 pid=-1 的 layer surface
+  （同位重叠、被新实例覆盖，重启合成器可清）；surface 高度 200 vs 38 的
+  S0 瑕疵仍未修（S2 时间花在数据链路，S3 顺手收）。
