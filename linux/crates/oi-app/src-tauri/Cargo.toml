@@ -1,0 +1,37 @@
+[package]
+name = "oi-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Open Island Linux shell — Tauri v2 host for the collapsed pill overlay"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+# UPSTREAM BREAKAGE WORKAROUND (2026-11, remove once tauri ships a fix):
+# tauri-macros >= 2.7.0 emit an (unreachable) match arm referencing
+# `crate::Error::UnexpectedMenuKind` — a variant NO published tauri release
+# defines — so every `tauri` version fails to build when cargo resolves the
+# caret dep `tauri-macros ^2.6.3` to a 2.7.x/2.8.x release. Pinning the
+# proc-macro crate to the last known-good pairing; tauri's own requirement
+# (^2.6.3) still accepts it. ADR-2 in docs/linux-port.md has the analysis.
+tauri-macros = "=2.6.3"
+
+# GTK3 stack — tauri's Linux webview (webkit2gtk-4.1) is GTK3-based, so the
+# layer-shell binding must be the GTK3 variant (gtk-layer-shell-0), NOT the
+# gtk4-layer-shell package. Version is aligned with tauri's internal gtk/gdk
+# so both crates share one gtk3 instance (see platform/layer_shell.rs).
+gtk = "0.18"
+gdk = "0.18"
+# v0_6 feature gates: keyboard_mode / per-edge margins / is_layer_window /
+# is_supported (system lib must be gtk-layer-shell >= 0.6; we run 0.10.1).
+gtk-layer-shell = { version = "0.8", features = ["v0_6"] }
+
+[features]
+# Enables embedding frontendDist assets; required for release builds.
+custom-protocol = ["tauri/custom-protocol"]

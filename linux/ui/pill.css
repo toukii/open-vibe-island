@@ -1,0 +1,68 @@
+/*
+ * Open Island collapsed pill — Sprint 0 static visuals.
+ *
+ * Palette and shape follow the research-report §2 spec:
+ *   ink   #0d0d0f  (V6Palette.ink)
+ *   paper #f1ead9  (V6Palette.paper)
+ *   V6ClosedPillShape: flat top + bottom semicircle (r = height / 2 = 19px).
+ */
+
+:root {
+  --ink: #0d0d0f;
+  --paper: #f1ead9;
+  --hairline: rgba(255, 255, 255, 0.09);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  /* The layer surface is transparent; only the pill itself paints. */
+  background: transparent;
+  overflow: hidden;
+}
+
+.pill {
+  width: 340px;
+  height: 38px;
+  box-sizing: border-box;
+  background: var(--ink);
+  border: 1px solid var(--hairline);
+  /* Flat top, bottom half-circle per V6ClosedPillShape. */
+  border-radius: 0 0 19px 19px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/*
+ * UnifiedBars static idle pose — 24x24, three rounded bars.
+ * The drop shadow of the mac island is omitted here: it would be clipped
+ * by the 340x38 surface; the window grows in S2/S3 when surfaces change.
+ */
+.bars {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+}
+
+.bar {
+  width: 3.5px;
+  border-radius: 2px;
+  background: var(--paper);
+}
+
+.bar-1 {
+  height: 10px;
+}
+
+.bar-2 {
+  height: 17px;
+}
+
+.bar-3 {
+  height: 24px;
+}

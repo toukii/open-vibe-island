@@ -1,0 +1,32 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "open-island",
+  "version": "0.1.0",
+  "identifier": "app.open-island.linux",
+  "build": {
+    "frontendDist": "../../../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "open-island",
+        "width": 340,
+        "height": 38,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "resizable": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": []
+  }
+}
