@@ -5,10 +5,9 @@
  * UnifiedBars.swift — both read-only Swift reference):
  *   ink   #0d0d0f  (V6Palette.ink)
  *   paper #f1ead9  (V6Palette.paper)
- *   V6ClosedPillShape: flat top + bottom semicircle (r = height / 2 = 19px).
- *
- * The pill background is plain CSS in this commit; the SVG path port of
- * V6ClosedPillShape + hover spring land with shapes/pill-path.js.
+ *   V6ClosedPillShape: flat top + bottom semicircle (r = height / 2 = 19px),
+ *   painted by shapes/pill-path.js as an SVG path (same math as the Swift
+ *   Path — CSS border-radius is gone; S3 morph interpolation needs the path).
  */
 
 :root {
@@ -27,17 +26,25 @@ body {
 }
 
 .pill {
+  position: relative;
   width: 340px;
   height: 38px;
   box-sizing: border-box;
-  background: var(--ink);
-  border: 1px solid var(--hairline);
-  /* Flat top, bottom half-circle per V6ClosedPillShape. */
-  border-radius: 0 0 19px 19px;
   /* S0 note: the mac island's drop shadow is omitted — it would be clipped
      by the 340x38 surface. */
-  display: flex;
-  align-items: center;
+  /* Hover spring (spring.js): response 0.38, damping 0.8 → scale 1.028
+     (IslandChromeMetrics.closedHoverScale). Top-center origin: the surface
+     is flush with the screen's top edge, so a center anchor would clip the
+     scaled pill's top row of pixels — deviating from SwiftUI's center
+     default deliberately. */
+  transform-origin: top center;
+  will-change: transform;
+}
+
+.pill-shape {
+  position: absolute;
+  inset: 0;
+  display: block;
 }
 
 /*
@@ -45,9 +52,12 @@ body {
  * V6ClosedPill.externalBody so content clears the bottom corner curves.
  */
 .pill-row {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   width: 100%;
+  height: 100%;
   padding: 0 19px;
   box-sizing: border-box;
 }

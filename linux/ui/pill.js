@@ -18,6 +18,41 @@
   var barsEl = document.getElementById("bars");
   var labelEl = document.getElementById("label");
   var gridEl = document.getElementById("grid");
+  var pillEl = document.getElementById("pill");
+
+  // --------------------------------------------------------------------
+  // Pill silhouette (shapes/pill-path.js) + hover spring (spring.js)
+  // --------------------------------------------------------------------
+
+  function setupShape() {
+    var pathEl = document.getElementById("pill-path");
+    if (!pathEl || !window.OpenIslandShapes) return;
+    // Match the fixed surface geometry (tauri.conf.json windows[0]).
+    pathEl.setAttribute("d", window.OpenIslandShapes.pillPath(340, 38));
+  }
+
+  // IslandChromeMetrics.closedHoverScale + its spring parameters.
+  var HOVER_SCALE = 1.028;
+  var HOVER_RESPONSE = 0.38;
+  var HOVER_DAMPING = 0.8;
+
+  function setupHover() {
+    if (!window.OpenIslandSpring) return;
+    var spring = new window.OpenIslandSpring.Spring({
+      response: HOVER_RESPONSE,
+      dampingFraction: HOVER_DAMPING,
+      initial: 1,
+      onUpdate: function (value) {
+        pillEl.style.transform = "scale(" + value + ")";
+      },
+    });
+    pillEl.addEventListener("mouseenter", function () {
+      spring.setTarget(HOVER_SCALE);
+    });
+    pillEl.addEventListener("mouseleave", function () {
+      spring.setTarget(1);
+    });
+  }
 
   // --------------------------------------------------------------------
   // AgentsGrid layout (V6RightSlotView)
@@ -214,6 +249,9 @@
     tick();
     setInterval(tick, 2200);
   }
+
+  setupShape();
+  setupHover();
 
   var live = connect();
   if (!live && window.location.search.indexOf("demo") !== -1) {
