@@ -3,7 +3,9 @@
 Linux 版 Open Island 的全部代码。macOS（Swift Package）零改动、零耦合：复用手段只有
 `docs/hooks.md` 协议文档与 Swift 测试 fixtures（见 `docs/linux-port.md` ADR）。
 
-当前状态：**Sprint 0 壳 spike** —— layer-shell 顶部居中药丸（静态视觉），无数据链路。
+当前状态：**Sprint 3 岛壳** —— 单一 520×610 layer surface 内药丸 ↔ 展开岛
+morph（参数化 path 逐帧插值）+ 会话列表分区渲染；数据链路同 S2（内嵌
+bridge daemon）。决策与验证记录见 `docs/linux-port.md` ADR-6/7/8。
 
 ## 目录
 
@@ -75,9 +77,13 @@ gtk_window.init_layer_shell();          // 必须在 GdkWindow realize 之前
 gtk_window.set_namespace("open-island"); // hyprctl layers 可见
 gtk_window.set_layer(Layer::Overlay);    // 置顶（高于 top 层的 bar）
 gtk_window.set_exclusive_zone(-1);       // 不占 exclusive 空间、不被其他条挤动
-gtk_window.set_keyboard_mode(KeyboardMode::None); // 永不抢键盘焦点
+gtk_window.set_keyboard_mode(KeyboardMode::None); // 收起态不抢键盘（展开态 OnDemand，ADR-8）
 gtk_window.set_anchor(Edge::Top, true);
-gtk_window.set_margin(Edge::Left, (output_w - 340) / 2);
+gtk_window.set_layer_shell_margin(Edge::Left, (output_w - 520) / 2);
+gtk_window.set_default_size(520, 610);   // S3：钉住展开尺寸（ADR-6，修 S0 高 200 缺陷）
+gtk_window.resize(520, 610);
+// input region 初始 = 收起药丸 (90, 0, 340, 38)；随后由 webview 经
+// set_island_bounds 命令随 morph 逐状态替换（cairo Region，替换式更新）
 ```
 
 窗口在 `tauri.conf.json` 里 `"visible": false`，setup 钩子里完成上述配置后才
@@ -159,3 +165,43 @@ cd linux && cargo run -p oi-app
 - 事件清单：UserPromptSubmit / SessionStart / SessionEnd / Stop /
   StopFailure / SubagentStart / SubagentStop / Notification(*) /
   PreToolUse(*) / PostToolUse(*)。
+
+## Sprint 3 运行与验证基线（2026-12-01）
+
+### 运行（在 S2 基线上新增两条注意）
+
+```sh
+export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig"
+export LD_LIBRARY_PATH="$HOME/.local/lib"
+export XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-1
+cd linux && cargo build -p oi-app && ./target/debug/oi-app
+```
+
+- **改任何 Rust 源或 `ui/` 前端后必须显式 `cargo build -p oi-app`**：
+  `cargo test` / `cargo clippy` 不刷新可运行的 bin，而 Tauri 在编译期把
+  `ui/` 资产嵌进二进制——S3 真机验证就踩过「跑到 07:43 中间态旧产物」的坑
+  （呈现旧 340×200 surface、无 pinned 日志）。
+- ui/ 是无构建链的静态前端（ADR-5），但同样只在 build 时嵌入。
+
+### 验证锚点（真机日志与 hyprctl）
+
+- 启动日志：`layer surface pinned to 520x610` + `layer-shell overlay mode`
+  + `bridge daemon listening on …/open-island/bridge.sock`；
+- `hyprctl layers`：overlay 层 `namespace: open-island`，期望
+  `xywh: (W−520)/2 0 520 610`（1280 逻辑宽下 = `380 0 520 610`）；
+- 注入一条会话（两族各一）：
+
+  ```sh
+  echo '{"hook_event_name":"UserPromptSubmit","session_id":"demo-idle","cwd":"/tmp/demo","prompt":"idle demo"}' \
+    | ./target/debug/oi-hooks --source claude
+  echo '{"cwd":"/tmp/demo","hook_event_name":"SessionStart","model":"gpt","permission_mode":"default","session_id":"demo-codex","transcript_path":null}' \
+    | ./target/debug/oi-hooks --source codex
+  ```
+
+  app 日志应出现 `ui-render bars=… running=N … cells=[tool:phase,…]` 一行/
+  次推送（hook → bridge → reducer → snapshot → webview 端到端）；
+- 展开态日志（点击药丸后）：`island bounds expanded=true rect=520xH at (0,0)`
+  + `ui-render panel open reason=pill-click …`；收起对应 `expanded=false`
+  + `panel closed reason=…`（esc / click-outside / pointer-leave）。
+  **展开与收起的真机点击链路待人工验证**（无头环境无法合成点击/焦点），
+  其 JS 侧已由 DOM-shim 冒烟覆盖，清单见 `docs/linux-port.md` Sprint 3。

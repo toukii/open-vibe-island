@@ -177,3 +177,98 @@ Vite」预告**：ADR-1 其余结论不动摇。
 - 已知瑕疵：oi-app 被 SIGTERM 后 Hyprland 偶发残留 pid=-1 的 layer surface
   （同位重叠、被新实例覆盖，重启合成器可清）；surface 高度 200 vs 38 的
   S0 瑕疵仍未修（S2 时间花在数据链路，S3 顺手收）。
+
+---
+
+## Sprint 3 — 岛壳：药丸 ↔ 展开面 morph + 会话列表
+
+### ADR-6：单一固定 surface（520×610 永不 resize）+ input region 跟随形状
+
+**决定**：layer surface 永久为**展开态尺寸** 520×610，收起药丸（340×38）与
+展开岛（≤520×610）是同一 surface 内**交叉淡入的两个内容层**——与 mac 参考的
+OverlayPanelController 一致（"window never resizes"，panelSize 即展开尺寸）。
+Wayland input region 跟随可见形状（收起=药丸矩形，展开=岛矩形），透明余量
+永远 click-through，保持 S0「命中区只有药丸本身」的取舍（弃用 anchor
+LEFT+RIGHT 拉满宽的方案继续成立）。
+
+**理由/实现**：
+- 尺寸钉住：`tauri.conf.json windows[0]` 520×610 + layer_shell.rs
+  `set_default_size` + `resize` 双保险。gtk-layer-shell 有意不提供尺寸 API
+  （surface 跟随 GtkWindow 默认尺寸），S0 只配了 Tauri 尺寸导致 WebKit 自然
+  高度胜出（200px 缺陷）——显式钉住后关闭该 S0 遗留；
+- input region：`set_island_bounds` Tauri 命令（webview 拥有可见几何：它测量
+  会话列表高度；surface 拥有合成器状态），GTK 侧用 cairo Region
+  **替换式**更新（先 `input_shape_combine_region(None)` 清空再 combine，
+  否则是叠加不是替换）；
+- 键盘：`KeyboardMode::None ↔ OnDemand` 随展开翻转（OnDemand 是 ADR-8 的
+  前提），GTK 调用统一经 `run_on_main_thread` 串行化。
+
+### ADR-7：morph = 单一参数化 path 的逐帧插值
+
+**决定**：收起与展开共享**一条**参数化 path `islandPath(x, w, h, r)`
+（`V6ClosedPillShape` 的 SVG 移植：平顶 + 底部半圆，r 钳制到 w/2 与 h）。
+参考实现里 topBar 剖面的 `OpenedIslandSurfaceShape` 本来就是
+`V6ClosedPillShape(cornerRadius: 22)`——两条形状是同族参数点
+（收起 (90, 340, 38, r19) ↔ 展开 (0, 520, H, r22)），morph 即四元组逐帧
+插值，**不做通用 path morph**（webkit 每帧只重写一个 `d` 属性，这是 60fps
+的前提，research §2.3 风险 R3 的落地）。
+
+**动画参数**（research §2.3）：
+- 展开：spring(response 0.42, dampingFraction 0.8)，驱动 rAF 半隐式 Euler
+  （spring.js，S2 hover 同源）；
+- 收起：timingCurve(0.4, 0, 0.2, 1) 计 0.30s（cubic-bezier x(u)=t 牛顿迭代
+  + 二分兜底求 progress）；
+- 内容交叉淡入：easeOut 0.18s，**展开侧延迟 0.12s**（剪影先动），
+  卸载延迟 0.36s；CSS 由 `body[data-island]` 状态翻转驱动；
+- 动画器取消：spring.js 新增 `stop()`——硬停 rAF、pending 帧观察到 stopped
+  后不再续排、不再回调。morph retarget/取消（如展开中途收起）依赖它，
+  否则旧动画器继续写 path，与新动画器双写竞态。
+
+### ADR-8：收起入口（Esc / 指针离开 / 点击外部 = 键盘丢失）
+
+**决定**：三个收起入口，全部收敛到同一 collapse 路径——
+1. **Esc** keydown：展开态 surface 持 OnDemand keyboard，webview 收得到 key；
+2. **指针离开岛面**：150ms 宽限期，重入取消（防扫过误收）；
+3. **点击外部**：展开态 OnDemand keyboard 下，第一次外部点击必然把合成器
+   焦点移走 → GTK `is-active` 翻 false → Rust 发 `island-blur` 事件 →
+   webview collapse。这是 Linux 上「点击外部关闭」的等价信号：mac 用
+   NSPanel 的 resign-key 观察，Wayland layer-shell 没有对应回调，借
+   keyboard-focus 语义翻译。
+
+### Sprint 3 验证记录（真机：Hyprland 0.56.2，2026-12-01）
+
+- 测试/lint：`cargo test -p oi-app` **8/8 绿**（新增 snapshot wire-key 测试
+  锁 camelCase 契约）；`cargo clippy -p oi-app` **0 error**（仅余 1 条
+  S2 前就存在的 workspace `tokio` 未用依赖 warning）。
+- surface（ADR-6）：`hyprctl layers` → `xywh: 380 0 520 610`
+  （eDP-1 逻辑宽 1280，(1280−520)/2=380 水平居中精确、y=0 贴顶、overlay
+  层）；日志 `layer surface pinned to 520x610`。S0 的「高 200」缺陷关闭。
+- 数据链路：`oi-hooks --source claude` 注入 UserPromptSubmit（s3-idle）+
+  `--source codex` 注入 SessionStart（s3-codex）→ bridge accept → reducer →
+  `ui-render` 两行（`bars=running running=2 cells=[claudeCode:running,
+  codex:running]`），计数与聚合正确；30s 定时重推正常。
+- **真机排障**：`cargo test` / `cargo clippy` **不刷新可运行的
+  `target/debug/oi-app`**——07:43 的中间态旧产物让首启呈现 340×200 旧
+  surface 且无 pinned 日志；显式 `cargo build -p oi-app` 后复验通过
+  （Tauri 在编译期嵌入 ui/ 资产，改前端也必须重建）。教训已写入
+  linux/README.md 运行基线。
+- 无头 shim 冒烟（node DOM shim + 泵 rAF 驱动 island.js，30 项断言全绿）：
+  分区顺序（Needs approval / Needs answer / In progress / Just done /
+  Idle）、行 DOM（状态点/徽标/标题/mono age/stale 标记）、overview 计数
+  徽标与 ViewThatFits 紧凑回退、展开/收起 probe 与 set_island_bounds
+  推送、`stop()` 取消后旧动画器零写入（双写竞态回归项）。
+- 期间发现并修复两个缺陷（fix(linux)，此前因 wire bug 展开面板从未真正
+  渲染过而未暴露）：snapshot serde 缺 `rename_all`（wire 是 snake_case，
+  webview 读 camelCase 全 undefined）；overview waiting 计数查了不存在的
+  section id（应聚合 Needs approval + Needs answer）。
+
+### Sprint 3 验证缺口（按 AGENTS.md 声明）
+
+- **展开/收起交互待人工验证**：pill 点击展开、Esc 收起、点击外部
+  （island-blur）、指针离开收起——无头环境无法合成点击与焦点（无
+  ydotool；`wtype` 是键盘注入，到不了 KeyboardMode::None 的未聚焦
+  surface）。shim 已覆盖上述路径的 JS/日志侧（collapse reason、
+  expanded=true/false bounds 推送），真机点击链路留人工。
+- input region 实际命中区（透明区点击是否穿透到下层窗口）待人工验证；
+- scale≠1 / 多显示器 margin 重算（R9，S7）；退化模式 z 序（R8）；
+- release 构建、打包与 RSS 复测（S7）。
