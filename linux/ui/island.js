@@ -277,6 +277,87 @@
     return node;
   }
 
+  // --------------------------------------------------------------------
+  // Approval card (S4, IslandPanelView.swift approvalActionBody ~1748)
+  //
+  // Ports the mac approval body's semantics: a command/summary preview box
+  // (white 0.045 fill, r7) above Deny (secondary) + Allow Once
+  // (primary/warning) buttons — titles come from the permission request
+  // payload so forks can rename them (Swift secondaryActionTitle /
+  // primaryActionTitle). Button clicks MUST NOT reach the row's jump
+  // handler: stopPropagation before the invoke, matching the Swift button
+  // sitting inside the row's tap target.
+  // --------------------------------------------------------------------
+
+  // One step of the mac onApprove flow: invoke the resolve_permission
+  // command (Swift: AppModel.resolvePermission over the socket). The bridge
+  // resolves the pending interaction, the blocked hook receives its
+  // directive on its own stream, and the refreshed snapshot drops the card.
+  // Errors come back as strings — toast them, never crash the shell.
+  function resolveApproval(event, sessionId, decision) {
+    event.stopPropagation();
+    var tauri = window.__TAURI__;
+    if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
+      return; // plain-browser demo mode: no Tauri, no resolve
+    }
+    probe("approval action session=" + sessionId + " decision=" + decision);
+    tauri.core
+      .invoke("resolve_permission", { sessionId: sessionId, decision: decision })
+      .then(function () {
+        probe("approval resolved session=" + sessionId + " decision=" + decision);
+      })
+      .catch(function (error) {
+        probe("approval miss session=" + sessionId + " decision=" + decision + " error=" + error);
+        showToast(String(error));
+      });
+  }
+
+  function makeApprovalButton(kind, title, sessionId, decision) {
+    var button = el("button", "approval-btn " + kind);
+    button.type = "button";
+    button.textContent = title;
+    button.addEventListener("click", function (event) {
+      resolveApproval(event, sessionId, decision);
+    });
+    return button;
+  }
+
+  function makeApprovalCard(entry) {
+    var approval = entry.session.approval;
+    var card = el("div", "approval-card");
+
+    // Command/summary preview box (Swift: commandPreviewText monospace
+    // semibold + affectedPath/summary detail line, white 0.045 r7 fill).
+    var commandText = approval.affectedPath || approval.summary || "";
+    var preview = el("div", "approval-preview");
+    var command = el("span", "approval-command");
+    command.textContent = commandText;
+    preview.appendChild(command);
+    var detailText = approval.summary || "";
+    if (detailText && detailText !== commandText) {
+      var detail = el("span", "approval-path");
+      detail.textContent = detailText;
+      preview.appendChild(detail);
+    }
+    card.appendChild(preview);
+
+    var actions = el("div", "approval-actions");
+    actions.appendChild(makeApprovalButton(
+      "secondary",
+      approval.secondaryActionTitle || "Deny",
+      entry.session.id,
+      "deny"
+    ));
+    actions.appendChild(makeApprovalButton(
+      "primary",
+      approval.primaryActionTitle || "Allow Once",
+      entry.session.id,
+      "allow"
+    ));
+    card.appendChild(actions);
+    return card;
+  }
+
   // Two-line row (feedback round 2): line 1 = dot + title, line 2 =
   // summary + age. The agent badge is dropped — the title and the dot/section
   // tint already carry agent identity, and the narrower panel prefers one
@@ -303,6 +384,13 @@
     var age = el("span", "age");
     line2.appendChild(age);
     row.appendChild(line2);
+
+    // S4: pending permission request upgrades the row to an approval card
+    // (preview box + Deny / Allow Once). Without a payload the row stays
+    // the plain two-line jump target.
+    if (session.approval) {
+      row.appendChild(makeApprovalCard(entry));
+    }
 
     updateRow(row, entry);
     return row;
@@ -351,7 +439,17 @@
   }
 
   // Reconciles sections/rows into #sections, reusing row DOM by session id
-  // so CSS pulse animations survive the 30s age pushes.
+  // so CSS pulse animations survive the 30s age pushes. The cache key
+  // includes card presence (S4): a row gaining/losing its approval card is
+  // rebuilt, never mutated in place.
+  function rowKey(entry) {
+    return entry.session.phase + ":" + entry.presence + ":" + (entry.session.approval ? "card" : "row");
+  }
+
+  // One ui-render evidence line per approval card appearance (S4 real-machine
+  // trace: the card payload rode the snapshot all the way to the DOM).
+  var approvalProbed = Object.create(null);
+
   function renderSections(sections) {
     var seen = Object.create(null);
     sectionsEl.textContent = "";
@@ -362,18 +460,34 @@
         seen[id] = true;
         var cached = rowCache[id];
         var row;
-        if (cached && cached.el && cached.key === entry.session.phase + ":" + entry.presence) {
+        if (cached && cached.el && cached.key === rowKey(entry)) {
           row = cached.el;
           updateRow(row, entry);
         } else {
           row = makeRow(entry);
         }
-        rowCache[id] = { el: row, key: entry.session.phase + ":" + entry.presence };
+        rowCache[id] = { el: row, key: rowKey(entry) };
+        if (entry.session.approval) {
+          if (!approvalProbed[id]) {
+            approvalProbed[id] = true;
+            probe(
+              "approval card session=" + id +
+                " command=" + (entry.session.approval.affectedPath || "-") +
+                " primary=" + (entry.session.approval.primaryActionTitle || "Allow Once") +
+                " secondary=" + (entry.session.approval.secondaryActionTitle || "Deny")
+            );
+          }
+        } else {
+          delete approvalProbed[id];
+        }
         sectionsEl.appendChild(row);
       });
     });
     Object.keys(rowCache).forEach(function (id) {
-      if (!seen[id]) delete rowCache[id];
+      if (!seen[id]) {
+        delete rowCache[id];
+        delete approvalProbed[id];
+      }
     });
     emptyEl.style.display = sections.length === 0 ? "" : "none";
   }

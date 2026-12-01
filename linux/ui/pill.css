@@ -622,3 +622,109 @@ body[data-island="closed"] .panel-surface {
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------------------------------------------------------------------------
+ * Approval card (S4, IslandPanelView.swift approvalActionBody ~1748 port).
+ * Row upgrade for Needs-approval sessions: command/summary preview box +
+ * Deny (secondary) / Allow Once (primary) buttons. Everything ellipsizes —
+ * nothing may widen the panel (feedback round 2 rule).
+ * ------------------------------------------------------------------------- */
+
+.approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 2px;
+}
+
+/* Preview box: white 0.045 fill + white 0.06 hairline, r7 — the exact
+   RoundedRectangle(cornerRadius: 7).fill(.white.opacity(0.045)) of the mac
+   approval body. Ink/paper tone stays the panel's (white-on-ink works out
+   to the same wash the reference paints on its ink surface). */
+.approval-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* commandPreviewText: 11.5 semibold monospace at paper 0.78. */
+.approval-command {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(241, 234, 217, 0.78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* affectedPath/summary detail line: 10.5 medium at paper 0.42. */
+.approval-path {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: rgba(241, 234, 217, 0.42);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.approval-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* IslandActionButtonStyle port: 11.8pt semibold label, r10 capsule, 1px
+   stroke, pressed opacity 0.82. Buttons sit INSIDE the clickable row —
+   island.js stopPropagation on click keeps them from triggering the
+   row's jump handler. */
+.approval-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.approval-btn:active {
+  opacity: 0.82;
+}
+
+/* Deny — the mac `.secondary` kind, lifted to 22% white so the button
+   reads as a real control on the ink surface (secondary text stays the
+   reference's paper 0.78). */
+.approval-btn.secondary {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.07);
+  color: rgba(241, 234, 217, 0.78);
+}
+
+.approval-btn.secondary:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Allow Once — the mac `.warning` kind on the PRIMARY action slot
+   (IslandPanelView.swift:1750–1751): Color(red: 0.85, green: 0.55,
+   blue: 0.15) ≈ #d98c26, white label, 0.42 self-tint stroke. */
+.approval-btn.primary {
+  background: #d98c26;
+  border-color: rgba(217, 140, 38, 0.42);
+  color: #ffffff;
+}
+
+.approval-btn.primary:hover {
+  background: #e59a35;
+}

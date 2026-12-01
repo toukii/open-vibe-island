@@ -35,7 +35,12 @@ fn main() {
     let forced_degraded = std::env::args().any(|arg| arg == DEGRADED_FLAG);
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ui_probe, set_island_bounds, jump_to_session])
+        .invoke_handler(tauri::generate_handler![
+            ui_probe,
+            set_island_bounds,
+            jump_to_session,
+            resolve_permission
+        ])
         .setup(move |app| {
             let window = app
                 .get_webview_window("main")
@@ -150,6 +155,52 @@ fn jump_to_session(
     eprintln!(
         "[open-island] jump ok session={session_id} tier={} address={}",
         matched.tier, matched.address
+    );
+    Ok(())
+}
+
+/// Approval button (S4): Deny / Allow Once on the approval card. `decision`
+/// is `"allow"` or `"deny"`; `message` optionally carries the deny reason.
+/// The command rides the same path as a socket client's `.resolvePermission`
+/// (Swift AppModel semantics): BridgeCore resolves the pending interaction,
+/// the blocked hook client receives its directive on its own stream, and the
+/// refreshed snapshot drops the card. Errors are returned, never panicked —
+/// a dead bridge degrades to a toast, not a crashed shell.
+#[tauri::command]
+fn resolve_permission(
+    app: tauri::AppHandle,
+    session_id: String,
+    decision: String,
+    message: Option<String>,
+) -> Result<(), String> {
+    let resolution = match decision.as_str() {
+        "allow" => oi_core::events::PermissionResolution::allow_once(),
+        "deny" => oi_core::events::PermissionResolution::deny_with(
+            message.or_else(|| Some("Permission denied in Open Island.".to_string())),
+            false,
+        ),
+        other => return Err(format!("unknown approval decision '{other}'")),
+    };
+    eprintln!(
+        "[open-island] approval decision session={session_id} decision={decision}",
+    );
+    let Some(state) = app.try_state::<bridge_daemon::BridgeHandle>() else {
+        return Err("bridge daemon is not running".to_string());
+    };
+    if !state.0.has_pending_approval(&session_id) {
+        eprintln!(
+            "[open-island] approval decision session={session_id}: nothing pending (already resolved or timed out)"
+        );
+        return Err(format!(
+            "session {session_id} has no pending permission request"
+        ));
+    }
+    bridge_daemon::submit_ui_command(
+        &app,
+        oi_core::transport::BridgeCommand::ResolvePermission {
+            session_id,
+            resolution,
+        },
     );
     Ok(())
 }

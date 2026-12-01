@@ -25,7 +25,7 @@ use crate::snapshot::{build_snapshot, GridTickets, SessionDirectory};
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
 use oi_core::events::Timestamp;
 use oi_core::transport::{
-    BridgeCodec, BridgeEnvelope, BridgeHello, BridgeListener, write_all_fd,
+    BridgeCodec, BridgeCommand, BridgeEnvelope, BridgeHello, BridgeListener, write_all_fd,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -46,7 +46,7 @@ type ClientStream = UnixStream;
 /// Shared daemon state: the translation layer/reducer, the grid slot tickets,
 /// and every connected client's stream (hook clients get responses addressed
 /// to them, observers get event broadcasts).
-struct BridgeHost {
+pub struct BridgeHost {
     core: Mutex<BridgeCore>,
     tickets: Mutex<GridTickets>,
     clients: Mutex<HashMap<u64, Arc<Mutex<ClientStream>>>>,
@@ -73,6 +73,19 @@ impl BridgeHost {
             .lock()
             .expect("clients mutex poisoned")
             .remove(&id);
+    }
+
+    /// True when the session currently holds an actionable permission
+    /// request (the approval card is up). Guards the resolve command so a
+    /// stale double-click resolves nothing.
+    pub fn has_pending_approval(&self, session_id: &str) -> bool {
+        self.core
+            .lock()
+            .expect("bridge core mutex poisoned")
+            .state
+            .session(session_id)
+            .map(|session| session.permission_request.is_some())
+            .unwrap_or(false)
     }
 }
 
@@ -102,6 +115,11 @@ pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
         tickets: Mutex::new(GridTickets::default()),
         clients: Mutex::new(HashMap::new()),
     });
+    // Managed handle: the S4 approval buttons inject resolvePermission
+    // commands into the same core the socket loop drives (Swift: AppModel is
+    // a socket client; on Linux the app IS the server, so the UI command
+    // enters at the injected-client id).
+    app.manage(BridgeHandle(Arc::clone(&host)));
 
     // Initial push: the (empty) snapshot tells the webview the store is live.
     push_snapshot(&app, &host);
@@ -163,6 +181,36 @@ fn next_client_id() -> ClientId {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     ClientId(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Managed Tauri state holding the daemon host, so Tauri commands (the S4
+/// `resolve_permission` approval button) can drive the same BridgeCore the
+/// socket loop serves. `None` state = the daemon failed to bind; commands
+/// then report the miss instead of panicking.
+pub struct BridgeHandle(pub Arc<BridgeHost>);
+
+/// Injected-client id for commands the app itself originates (the UI). The
+/// socket loop hands out ids from 1; 0 is reserved for this in-process path
+/// (same convention oi-bridge-dump's stdin driver uses). It never owns a
+/// socket, so `handle_disconnect` is never needed for it.
+pub const UI_COMMAND_CLIENT: ClientId = ClientId(0);
+
+/// Runs one UI-originated command through the bridge core, broadcasts the
+/// resulting events (the blocked hook client receives its directive
+/// response), and pushes the refreshed snapshot. This is the local twin of
+/// Swift's AppModel sending `.resolvePermission` over the socket.
+pub fn submit_ui_command(app: &AppHandle, command: BridgeCommand) {
+    let Some(state) = app.try_state::<BridgeHandle>() else {
+        eprintln!("[open-island] bridge daemon not running — UI command dropped");
+        return;
+    };
+    let host = &state.0;
+    let actions = {
+        let mut core = host.core.lock().expect("bridge core mutex poisoned");
+        core.handle_command(UI_COMMAND_CLIENT, command, Timestamp::now())
+    };
+    dispatch_actions(host, &actions);
+    push_snapshot(app, host);
 }
 
 /// Per-client read loop: decode command envelopes, drive the core, write the

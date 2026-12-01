@@ -55,6 +55,82 @@
   }
 
   // --------------------------------------------------------------------
+  // Attention pop (S4) — mac `notchPop` port (OverlayUICoordinator.swift:242
+  // + IslandPanelView.swift:78,304): while the panel is COLLAPSED, a new
+  // attention session pops the pill — spring(response 0.3, dampingFraction
+  // 0.5) scaling to 1.04 anchored top, holding 0.3s (the mac popping
+  // status), then settling back to 1. The panel-open case pops nothing:
+  // the session is already on screen.
+  // --------------------------------------------------------------------
+
+  var POP_SCALE = 1.04;
+  var POP_RESPONSE = 0.3;
+  var POP_DAMPING = 0.5;
+  var POP_HOLD_MS = 300; // mac notchPop's 0.3s popping status window
+
+  var popSpring = null;
+  var popTimer = null;
+  // Attention ids seen in the previous snapshot — only NEW arrivals pop.
+  var seenAttention = Object.create(null);
+
+  function islandCollapsed() {
+    // pill.js parses before island.js sets the attribute; unset = closed.
+    return (document.body.getAttribute("data-island") || "closed") === "closed";
+  }
+
+  function popPill(sessionId) {
+    if (!window.OpenIslandSpring || popSpring || !islandCollapsed()) return;
+    popSpring = new window.OpenIslandSpring.Spring({
+      response: POP_RESPONSE,
+      dampingFraction: POP_DAMPING,
+      initial: 1,
+      onUpdate: function (value) {
+        if (!islandCollapsed()) {
+          // Expanded mid-pop: drop the transform, the island owns the shape.
+          cancelPop();
+          return;
+        }
+        pillEl.style.transform = "scale(" + value + ")";
+      },
+      onSettle: function (value) {
+        // The return leg (target 1) ends the pop; the out leg (1.04) keeps it.
+        if (Math.abs(value - 1) < 0.01) {
+          popSpring = null;
+          pillEl.style.transform = "";
+        }
+      },
+    });
+    popSpring.setTarget(POP_SCALE);
+    popTimer = setTimeout(function () {
+      popTimer = null;
+      if (popSpring) popSpring.setTarget(1);
+    }, POP_HOLD_MS);
+    probePill("attention popping session=" + sessionId + " scale=" + POP_SCALE);
+  }
+
+  function cancelPop() {
+    if (popTimer) { clearTimeout(popTimer); popTimer = null; }
+    if (popSpring) { popSpring.stop(); popSpring = null; }
+    pillEl.style.transform = "";
+  }
+
+  // Diff this snapshot's attention ids against the previous push: a session
+  // id not seen before (and the panel collapsed) fires exactly one pop.
+  // Age-refresh pushes repeat the same ids and pop nothing.
+  function trackAttention(snapshot) {
+    var rows = snapshot.listSessions || snapshot.sessions || [];
+    var now = Object.create(null);
+    var fresh = null;
+    rows.forEach(function (session) {
+      if (!session.attention) return;
+      now[session.id] = true;
+      if (!seenAttention[session.id] && !fresh) fresh = session;
+    });
+    seenAttention = now;
+    if (fresh) popPill(fresh.id);
+  }
+
+  // --------------------------------------------------------------------
   // AgentsGrid layout (V6RightSlotView)
   // --------------------------------------------------------------------
 
@@ -131,30 +207,41 @@
   // Snapshot render
   // --------------------------------------------------------------------
 
+  function probePill(summary) {
+    var tauri = window.__TAURI__;
+    if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
+      tauri.core.invoke("ui_probe", { summary: summary }).catch(function () { /* best-effort */ });
+    }
+  }
+
   function render(snapshot) {
     if (!snapshot) return;
 
     barsEl.setAttribute("data-mode", snapshot.barsMode || "idle");
     labelEl.textContent = snapshot.label || "";
     renderGrid(snapshot.sessions, snapshot.overflow);
+    trackAttention(snapshot);
 
     // End-to-end trace for real-machine verification: hook payload →
-    // reducer → snapshot → webview render, one line in the app log.
-    var tauri = window.__TAURI__;
-    if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
-      var phases = (snapshot.sessions || [])
-        .map(function (s) { return s.tool + ":" + s.phase; })
-        .join(",");
-      tauri.core.invoke("ui_probe", {
-        summary:
-          "bars=" + (snapshot.barsMode || "idle") +
-          " label=" + (snapshot.label || "-") +
-          " running=" + snapshot.runningCount +
-          " waiting=" + snapshot.waitingCount +
-          " done=" + snapshot.completedCount +
-          " cells=[" + phases + "]",
-      }).catch(function () { /* probe is best-effort */ });
-    }
+    // reducer → snapshot → webview render, one line in the app log. The
+    // approval list names the sessions whose snapshot rows carry the S4
+    // approval-card payload (preview + Deny / Allow Once).
+    var phases = (snapshot.sessions || [])
+      .map(function (s) { return s.tool + ":" + s.phase; })
+      .join(",");
+    var approvals = (snapshot.listSessions || snapshot.sessions || [])
+      .filter(function (s) { return s.approval; })
+      .map(function (s) { return s.id + "(" + (s.approval.affectedPath || "-") + ")"; })
+      .join(",");
+    probePill(
+      "bars=" + (snapshot.barsMode || "idle") +
+        " label=" + (snapshot.label || "-") +
+        " running=" + snapshot.runningCount +
+        " waiting=" + snapshot.waitingCount +
+        " done=" + snapshot.completedCount +
+        (approvals ? " approval=[" + approvals + "]" : "") +
+        " cells=[" + phases + "]"
+    );
   }
 
   function payloadOf(event) {

@@ -102,6 +102,23 @@ impl GridTickets {
 /// (`AppModel.islandClosedRightSlotContent`).
 pub const GRID_TILE_CAP: usize = 7;
 
+/// Approval-card payload for one waiting session — the fields the Deny /
+/// Allow Once action area renders (IslandPanelView.swift approval body,
+/// ~1748: command preview, affected path, `secondaryActionTitle` Deny and
+/// `primaryActionTitle` Allow Once buttons). Present exactly while the
+/// reducer holds `permission_request` (incidental running updates preserve
+/// it; resolve/complete/question clears it).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalView {
+    pub title: String,
+    pub summary: String,
+    pub affected_path: String,
+    pub tool_name: Option<String>,
+    pub primary_action_title: String,
+    pub secondary_action_title: String,
+}
+
 /// One session row of the snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +142,10 @@ pub struct SessionView {
     pub first_seen_at_ms: i64,
     /// Age of the last update in whole seconds, snapped at push time.
     pub age_seconds: i64,
+    /// Approval card payload when the session waits for a permission
+    /// decision (S4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalView>,
 }
 
 /// The aggregate pill view model. Field names are camelCase so the static
@@ -181,6 +202,14 @@ fn session_view(session: &AgentSession, now: Timestamp) -> SessionView {
         updated_at_ms: session.updated_at.as_millis(),
         first_seen_at_ms: session.first_seen_at.as_millis(),
         age_seconds: ((now.as_millis() - session.updated_at.as_millis()) / 1_000).max(0),
+        approval: session.permission_request.as_ref().map(|request| ApprovalView {
+            title: request.title.clone(),
+            summary: request.summary.clone(),
+            affected_path: request.affected_path.clone(),
+            tool_name: request.tool_name.clone(),
+            primary_action_title: request.primary_action_title.clone(),
+            secondary_action_title: request.secondary_action_title.clone(),
+        }),
     }
 }
 
@@ -516,5 +545,61 @@ mod tests {
         for key in ["brandColor", "updatedAtMs", "firstSeenAtMs", "ageSeconds"] {
             assert!(row.get(key).is_some(), "SessionView must serialize `{key}`");
         }
+    }
+
+    /// S4 approval card wire contract: while the reducer holds
+    /// `permission_request` the row carries the camelCase approval payload
+    /// the Deny / Allow Once buttons read; resolving drops it.
+    #[test]
+    fn approval_card_payload_rides_the_snapshot_until_resolved() {
+        let mut state = SessionState::new();
+        state.apply(&started_event("a", AgentTool::ClaudeCode, 1_000));
+        let mut request = oi_core::events::PermissionRequest::new(
+            "Allow Bash command",
+            "Claude Code wants to run ls -la",
+            "ls -la",
+        );
+        request.tool_name = Some("Bash".into());
+        state.apply(&AgentEvent::PermissionRequested(
+            oi_core::events::PermissionRequested {
+                session_id: "a".into(),
+                request,
+                timestamp: Timestamp::from_millis(1_500),
+            },
+        ));
+        // Incidental running updates must NOT clear the card (reducer port).
+        state.apply(&activity("a", SessionPhase::Running, 1_600));
+
+        let mut tickets = GridTickets::default();
+        let snapshot = build_snapshot(&state, &mut tickets, Timestamp::from_millis(2_000));
+        let row = &snapshot.list_sessions[0];
+        assert_eq!(row.phase, "waitingForApproval");
+        let approval = row.approval.as_ref().expect("approval card rides the snapshot");
+        assert_eq!(approval.title, "Allow Bash command");
+        assert_eq!(approval.affected_path, "ls -la");
+        assert_eq!(approval.tool_name.as_deref(), Some("Bash"));
+        assert_eq!(approval.primary_action_title, "Allow");
+        assert_eq!(approval.secondary_action_title, "Deny");
+
+        // Wire keys camelCase for the static webview (ADR-5).
+        let json = serde_json::to_value(row).unwrap();
+        let approval = &json["approval"];
+        for key in [
+            "title",
+            "summary",
+            "affectedPath",
+            "primaryActionTitle",
+            "secondaryActionTitle",
+        ] {
+            assert!(approval.get(key).is_some(), "ApprovalView must serialize `{key}`");
+        }
+
+        state.resolve_permission(
+            "a",
+            &oi_core::events::PermissionResolution::allow_once(),
+            Timestamp::from_millis(2_500),
+        );
+        let snapshot = build_snapshot(&state, &mut tickets, Timestamp::from_millis(3_000));
+        assert!(snapshot.list_sessions[0].approval.is_none(), "resolved card drops");
     }
 }
