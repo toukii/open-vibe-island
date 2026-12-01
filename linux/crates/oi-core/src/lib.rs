@@ -21,6 +21,7 @@
 //! plan and tracked for S4/S6.
 
 pub mod bridge;
+pub mod discovery;
 pub mod events;
 pub mod liveness;
 pub mod payloads;

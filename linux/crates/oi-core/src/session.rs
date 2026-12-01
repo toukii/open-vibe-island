@@ -80,6 +80,29 @@ impl SessionState {
         self.sessions_by_id.values()
     }
 
+    pub fn restore_discovered(&mut self, discovered: Vec<AgentSession>) -> usize {
+        let mut restored_count = 0;
+        for session in discovered {
+            if let Some(existing) = self.sessions_by_id.get(&session.id) {
+                if existing.phase.requires_attention() || existing.updated_at > session.updated_at {
+                    continue;
+                }
+                let mut merged = session;
+                merged.attachment_state = existing.attachment_state;
+                merged.is_hook_managed = existing.is_hook_managed;
+                merged.is_process_alive = existing.is_process_alive;
+                if existing.jump_target.is_some() {
+                    merged.jump_target = existing.jump_target.clone();
+                }
+                self.sessions_by_id.insert(merged.id.clone(), merged);
+            } else {
+                self.sessions_by_id.insert(session.id.clone(), session);
+            }
+            restored_count += 1;
+        }
+        restored_count
+    }
+
     pub fn mark_single_session_alive(&mut self, session_id: &str) {
         let Some(session) = self.sessions_by_id.get_mut(session_id) else {
             return;

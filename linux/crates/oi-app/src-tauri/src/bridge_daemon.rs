@@ -26,6 +26,7 @@ use crate::snapshot::{
     build_snapshot, completion_notices, CompletionNotice, GridTickets, SessionDirectory,
 };
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
+use oi_core::discovery::discover_startup_sessions;
 use oi_core::events::{SessionPhase, Timestamp};
 use oi_core::liveness::{live_session_ids, parent_pid, scan_processes};
 use oi_core::transport::{
@@ -129,6 +130,15 @@ pub fn start(
         session_pids: Mutex::new(HashMap::new()),
         lock_state,
     });
+    let discovered = discover_startup_sessions();
+    let discovered_count = discovered.len();
+    let restored = host
+        .core
+        .lock()
+        .expect("bridge core mutex poisoned")
+        .state
+        .restore_discovered(discovered);
+    eprintln!("[open-island] discovery restored={restored} scanned={discovered_count}");
     // Managed handle: the S4 approval buttons inject resolvePermission
     // commands into the same core the socket loop drives (Swift: AppModel is
     // a socket client; on Linux the app IS the server, so the UI command
