@@ -62,6 +62,17 @@
   var COLLAPSE_DURATION = 0.3;
   var UNMOUNT_DELAY_MS = 360;
   var POINTER_GRACE_MS = 150;
+  // island-blur suppression (feedback round 2, "close button cannot be
+  // clicked"): the real-machine log showed every expand followed by a
+  // transient OnDemand keyboard acquire/lose bounce (GTK is-active flip)
+  // right at the open settle, and in-surface clicks also churn focus —
+  // both collapsed the panel via the ADR-8 "click outside" path before any
+  // interaction could land. Blur events are ignored (a) for a short window
+  // after the expand settles, (b) within a window after a pointerdown that
+  // hit the surface (an outside click can never produce one — the Wayland
+  // input region excludes it). Both leave a probe line as evidence.
+  var BLUR_GRACE_AFTER_EXPAND_MS = 900;
+  var BLUR_GRACE_INSIDE_CLICK_MS = 400;
 
   // --------------------------------------------------------------------
   // Elements + state
@@ -85,6 +96,9 @@
   var unmountTimer = null;
   var pointerTimer = null;
   var lastSnapshot = null;
+  // island-blur suppression state (see the grace constants above).
+  var expandedAt = 0;
+  var lastInsidePointerAt = 0;
   // Last rect painted by the morph animator — exactly where the animation
   // stands; null while fully collapsed.
   var lastPainted = null;
@@ -449,6 +463,7 @@
 
     setBodyState("opening");
     panelSurfaceEl.style.display = "";
+    expandedAt = Date.now();
     var target = measureOpenRect();
 
     animateRect(target, function (onUpdate, onSettle) {
@@ -464,6 +479,7 @@
     }, function () {
       setBodyState("open");
       pushBounds(true, toRect);
+      expandedAt = Date.now();
       var counts = panelCountsLine();
       probe("panel open reason=" + reason + " rect=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) + counts);
     });
@@ -574,14 +590,43 @@
       if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
     });
 
+    // Track in-surface presses: the Wayland input region means a pointerdown
+    // HERE can only be an inside click, so a blur right after one is focus
+    // churn, not "clicked outside" (suppression window below).
+    document.body.addEventListener("pointerdown", function () {
+      lastInsidePointerAt = Date.now();
+    }, true);
+
     // 3. Click outside = keyboard loss while expanded (island-blur from the
-    //    GTK is-active hook).
+    //    GTK is-active hook), with the two suppression windows from the
+    //    feedback-round-2 diagnosis.
     var tauri = window.__TAURI__;
     if (tauri && tauri.event && typeof tauri.event.listen === "function") {
       tauri.event.listen("island-blur", function () {
-        if (state === "open" || state === "opening") collapse("click-outside");
+        if (state !== "open" && state !== "opening") return;
+        var now = Date.now();
+        if (now - expandedAt < BLUR_GRACE_AFTER_EXPAND_MS) {
+          probe("island-blur suppressed expand-grace (" + (now - expandedAt) + "ms)");
+          return;
+        }
+        if (now - lastInsidePointerAt < BLUR_GRACE_INSIDE_CLICK_MS) {
+          probe("island-blur suppressed inside-click (" + (now - lastInsidePointerAt) + "ms)");
+          return;
+        }
+        collapse("click-outside");
       });
     }
+  }
+
+  // Close button (feedback round 2): a visible header affordance for the
+  // dismiss that used to be Esc/pointer-leave/click-outside only.
+  function setupCloseButton() {
+    var button = document.getElementById("panel-close");
+    if (!button) return;
+    button.addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (state === "open" || state === "opening") collapse("close-button");
+    });
   }
 
   // --------------------------------------------------------------------
@@ -599,6 +644,7 @@
     panelSurfaceEl.style.display = "none";
     setBodyState("closed");
     setupDismiss();
+    setupCloseButton();
 
     // Demo hook for plain-browser checks (?demo=1&open=1).
     if (window.location.search.indexOf("open=1") !== -1) {

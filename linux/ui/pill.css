@@ -359,6 +359,40 @@ body[data-island="closed"] .panel-surface {
   color: var(--paper);
 }
 
+/* Close button (feedback round 2): the dismiss entries (Esc / pointer-leave
+   / click-outside, ADR-8) are all invisible, and the faint right-aligned
+   header content read as "a too-light close button that does nothing".
+   Real button, paper at 62% (feedback floor: >=60%), 32x32 hit area, hover
+   and pressed states. */
+.panel-close {
+  flex: none;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  margin-right: -7px; /* glyph optically inside the 16px header padding */
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  color: rgba(241, 234, 217, 0.62);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.panel-close:hover {
+  background: rgba(241, 234, 217, 0.08);
+  color: rgba(241, 234, 217, 0.9);
+}
+
+.panel-close:active {
+  background: rgba(241, 234, 217, 0.14);
+}
+
 /* SessionOverviewItems row: tinted dots + counts, right-aligned; island.js
    swaps in compact titles (data-compact attr) when the row would clip. */
 .overview {
