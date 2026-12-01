@@ -23,6 +23,7 @@
 pub mod bridge;
 pub mod discovery;
 pub mod events;
+pub mod installers;
 pub mod liveness;
 pub mod payloads;
 pub mod session;

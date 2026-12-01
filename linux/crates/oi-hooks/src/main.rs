@@ -96,9 +96,74 @@ impl HookSource {
 }
 
 fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(arguments.first().map(String::as_str), Some("install" | "uninstall")) {
+        if let Err(error) = run_installer(&arguments) {
+            eprintln!("[OpenIslandHooks] installer failed: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Hooks fail open: even a panic path must not wedge the agent. Any error
     // returns exit code 0 with no stdout.
     run();
+}
+
+fn installer_value(arguments: &[String], key: &str) -> Option<String> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == key)
+        .map(|pair| pair[1].clone())
+}
+
+fn run_installer(arguments: &[String]) -> Result<(), String> {
+    let install = arguments[0] == "install";
+    let source = installer_value(arguments, "--source")
+        .ok_or_else(|| "installer requires --source claude|codex".to_string())?;
+    let binary = match installer_value(arguments, "--hooks-binary") {
+        Some(binary) => binary,
+        None => std::env::current_exe().map_err(|error| error.to_string())?.to_string_lossy().into_owned(),
+    };
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    match source.as_str() {
+        "claude" => {
+            let mut directories: Vec<std::path::PathBuf> = arguments
+                .windows(2)
+                .filter(|pair| pair[0] == "--claude-dir")
+                .map(|pair| std::path::PathBuf::from(&pair[1]))
+                .collect();
+            if directories.is_empty() {
+                directories.push(home.join(".claude"));
+                if let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+                    let config = std::path::PathBuf::from(config);
+                    if !directories.contains(&config) {
+                        directories.push(config);
+                    }
+                }
+            }
+            for directory in directories {
+                let report = if install {
+                    oi_core::installers::install_claude(&directory, &binary)
+                } else {
+                    oi_core::installers::uninstall_claude(&directory)
+                }?;
+                println!("claude {} changed={} backup={}", directory.display(), report.changed, report.backup.map(|path| path.display().to_string()).unwrap_or_else(|| "-".into()));
+            }
+        }
+        "codex" => {
+            let directory = installer_value(arguments, "--codex-dir")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
+            let report = if install {
+                oi_core::installers::install_codex(&directory, &binary)
+            } else {
+                oi_core::installers::uninstall_codex(&directory)
+            }?;
+            println!("codex {} changed={} backup={}", directory.display(), report.changed, report.backup.map(|path| path.display().to_string()).unwrap_or_else(|| "-".into()));
+        }
+        _ => return Err(format!("unsupported installer source {source}")),
+    }
+    Ok(())
 }
 
 fn run() {
