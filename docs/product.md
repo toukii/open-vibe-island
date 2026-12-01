@@ -48,6 +48,25 @@ CLI coding agents are powerful, but they pull attention away from the editor and
 | **tmux** (multiplexer) | Full Support | Jump-back with session/window/pane targeting |
 | **Warp** | Planned | Fallback detection only |
 
+## Linux / Hyprland MVP Support
+
+The Linux port is a separate Rust + Tauri implementation under `linux/`. Its MVP
+supports three agent families and does not change the macOS support claims above.
+
+| Agent | Status | Notes |
+|---|---|---|
+| **Claude Code** | Supported, real-machine verified | Managed installer for `~/.claude` and `CLAUDE_CONFIG_DIR`, live hooks, blocking approvals, Markdown completion cards, 24h transcript restore, `/proc` liveness |
+| **Codex CLI** | Implemented; model E2E needs login | Low-noise managed hooks, `hooks.json` + `[features] hooks`, rollout discovery, approval protocol tests. A real approval run requires `codex login` or a configured provider |
+| **OpenCode** | Supported, event delivery verified | Linux socket fork retains OpenCode 1.x `server()` and 2.x `id + setup(ctx)`; managed plugin install. Real model execution requires an available provider |
+
+| Terminal / IDE | Status | Notes |
+|---|---|---|
+| **Ghostty on Hyprland** | Real-machine verified | Workspace/title/class/TTY matching and Lua dispatcher focus |
+| **Ghostty + tmux** | Real-machine verified | Exact session/window/pane selection, client switching, host terminal focus |
+| **VS Code / Insiders / Cursor** | Implemented | Direct `code -r <workspace>` family commands; real-machine verification pending |
+| **WezTerm** | Implemented | Pane ID/TTY/CWD/title matching through `wezterm cli`; not installed on the verification host |
+| **Zellij** | Implemented | Pane-to-tab lookup and session tab selection; not installed on the verification host |
+
 ## Features
 
 - **Notch overlay** — sits in the notch area on notch Macs, falls back to a compact top-center bar on external displays or non-notch Macs

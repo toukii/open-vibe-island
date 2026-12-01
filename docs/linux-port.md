@@ -1,6 +1,6 @@
 # Linux 版移植：架构决策记录（ADR）
 
-状态：Sprint 5 完成 · 2026-12-02 · 负责人：developer（壳工程）
+状态：Sprint 6 完成 · 2026-12-02 · 负责人：developer（壳工程）
 上游计划：`build-plan.md`（Sprint 0/2 章节 + 风险清单 R1/R2/R3）
 视觉规格：`research-report.md` §2（墨色 `#0d0d0f` / 纸色 `#f1ead9` / 圆角 22 /
 V6ClosedPillShape 平顶 + 底部半圆药丸）
@@ -476,3 +476,65 @@ OpenCode metadata 的 `lastAssistantMessage` 优先，session `summary` 兜底�
 
 验证缺口：hover 提前收由无头 DOM 测试覆盖，未用真实指针自动化复测；最终视觉、
 长 Markdown 滚动和 watchdog 兜底后的观感留用户验收。
+
+---
+
+## Sprint 6 — 活性、发现、跳转与安装器（2026-12-02）
+
+### ADR-11：PID 强匹配 + `/proc` 上下文兜底，两轮未命中判死
+
+hook 连接通过 `SO_PEERCRED` 得到 CLI peer PID，再取其父 PID 绑定 agent 会话，避免
+为协议增加私有字段。活性扫描读取 `/proc/<pid>/{cmdline,comm,cwd,fd/0}`；重启后无
+PID 绑定时，依次使用 session/transcript 直接命中和唯一 TTY+CWD。OpenCode 无法唯一
+映射且仍有活跃进程时保守保活。reducer 第一轮 miss 保留，第二轮将 hook 会话标记
+ended 或发现会话标记 dead，再清理不可见行；普通 hook 事件会复活并清零计数。
+
+### ADR-12：发现是 stale restore，不是伪造生命周期事件
+
+Claude `~/.claude/projects` 与 Codex `~/.codex/sessions` 均递归扫描 24h 内、按
+mtime 降序最近 40 个 JSONL，64KiB BufReader 逐行 fold，支持无尾换行和跨 64KiB
+单行。Claude 排除 subagents、要求 cwd；Codex 要求 session_meta id/cwd，过滤 desktop
+和 guardian review，并折叠 prompt/function_call/task_complete。恢复通过独立
+`restore_discovered` 合入，保留 stale、非 hook-managed，不发完成通知，也不覆盖较新
+或等待审批的 live 状态。
+
+### ADR-13：多路复用器先选 pane，再聚焦宿主窗口
+
+runtime context 补 `TMUX_PANE/TMUX`、精确 tmux target、`WEZTERM_PANE`、
+`KITTY_WINDOW_ID` 和 Zellij pane:session。tmux 先 switch-client/select-window/
+select-pane，再用 client TTY 找宿主；WezTerm 走 `wezterm cli`，VS Code 系走直接参数
+数组 `code -r`，Zellij 走 pane→tab。Hyprland 0.56.2 的 dispatcher 已切 Lua：
+`hl.dsp.*` 仅构造对象，必须 `hl.dispatch(...)` 执行；旧
+`hyprctl dispatch focuswindow address:…` 在本机报 Lua 语法错误，已替换。
+
+### ADR-14：安装器只在实际变更时备份和写入
+
+`oi-hooks install|uninstall --source …` 支持 Claude、Codex、OpenCode。JSON 合并仅
+删除自身 managed hook，保留 foreign hooks；Codex 仅四事件并维护 `[features] hooks`。
+manifest 记录文件/原始插件和 feature 所有权，重复安装不会丢失卸载还原信息。OpenCode
+fork 使用 `$XDG_RUNTIME_DIR/open-island/bridge.sock`（fallback `/run/user/<uid>`），
+保留 v1 `server()`、v2 `id + setup(ctx)`、execution 边界与去重。
+
+### Sprint 6 验证记录
+
+- **全量回归**：`cargo test` 106 passed / 0 failed / 3 ignored（三个真机跳转测试）；
+  完成卡 DOM 7/7、OpenCode 双 API 27/27、全部 JS `node --check` 通过；三 agent
+  CLI install→uninstall 临时目录端到端断言通过。
+- **活性**：独立 Claude 测试进程绑定固定 session/PID，`kill -9` 后两轮日志出现
+  `liveness changed=["11111111-…"]`，`ui-render` 从两个格子变为一个，其他会话保留。
+- **发现**：真实重启 `discovery restored=40 scanned=40`，随后活性协调保留可匹配
+  进程；恢复无完成通知。Codex rollout 由 fixture 覆盖，本机起初无 rollout。
+- **跳转**：Ghostty 直跳 ignored 真机测试通过；Ghostty+tmux 测试从 window 1 切到
+  `oi-s6-20261202:2.1`，日志 `tier=3 … tty_pids=3`，目标 window active，宿主聚焦成功。
+- **安装器**：默认 Claude、GLM Claude、Codex、OpenCode 第二次安装全部 `changed=false`；
+  Claude 每目录 14 个 managed hook，默认配置保留 3 个 event-sound；Codex 仅四事件。
+  临时目录单测覆盖卸载恢复，真实配置均生成时间戳备份。
+- **OpenCode**：双 API harness 27 项全过；真实 `opencode run` 虽因免费额度结束，
+  插件已交付 `openCode:running`、Stop/完成卡和活性清理，链路成立。
+- **Codex 缺口**：CLI 0.172.0，`codex login status` = `Not logged in`，且无本地
+  provider；真实权限请求闭环未执行，不能宣称通过。已有 socket/指令 golden 与集成测试。
+
+验证缺口：VS Code `code -r` 未真机执行；WezTerm/Zellij 未安装，仅实现与解析测试；
+Codex 真机审批及 Codex rollout 重启恢复待登录后补。MVP 六项主链路已实现，Claude /
+OpenCode 与 Ghostty 主路径可验收，但完整三 agent 真机矩阵尚差上述项目。按任务要求
+未创建 `linux-v0.1.0` tag。

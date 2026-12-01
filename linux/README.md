@@ -3,9 +3,9 @@
 Linux 版 Open Island 的全部代码。macOS（Swift Package）零改动、零耦合：复用手段只有
 `docs/hooks.md` 协议文档与 Swift 测试 fixtures（见 `docs/linux-port.md` ADR）。
 
-当前状态：**Sprint 3 岛壳** —— 单一 520×610 layer surface 内药丸 ↔ 展开岛
-morph（参数化 path 逐帧插值）+ 会话列表分区渲染；数据链路同 S2（内嵌
-bridge daemon）。决策与验证记录见 `docs/linux-port.md` ADR-6/7/8。
+当前状态：**Sprint 6 MVP 主链路完成** —— 420×610 layer surface、药丸 ↔
+会话列表 morph、审批与完成卡、跳回终端、进程活性、启动发现和三 agent 安装器。
+决策、真机证据与剩余缺口见 `docs/linux-port.md`；支持矩阵见 `docs/product.md`。
 
 ## 目录
 
@@ -13,16 +13,12 @@ bridge daemon）。决策与验证记录见 `docs/linux-port.md` ADR-6/7/8。
 linux/
 ├── Cargo.toml                     # cargo workspace
 ├── crates/
-│   ├── oi-app/src-tauri/          # Tauri v2 壳（本 spike）
-│   │   ├── src/platform/          # ★ layer-shell 隔离模块（含退化模式）
-│   │   └── tauri.conf.json
-│   ├── oi-core/                   # S1 并行开发中（暂无 manifest）
-│   └── oi-hooks/                  # S1 并行开发中（暂无 manifest）
-└── ui/                            # 静态前端（S0 纯 HTML/CSS；S2 起换 Svelte+Vite）
+│   ├── oi-app/src-tauri/          # Tauri v2 壳与 layer-shell 平台层
+│   ├── oi-core/                   # 协议、reducer、活性、发现、安装器
+│   └── oi-hooks/                  # hook CLI + install/uninstall 子命令
+├── packaging/opencode-plugin.js   # OpenCode 1.x/2.x 双 API Linux fork
+└── ui/                            # 无构建链静态 HTML/CSS/JS + vendor
 ```
-
-> workspace `members` 里 oi-core / oi-hooks 暂被注释：它们的 Cargo.toml 由 S1
-> 并行开发落地，manifest 出现后请恢复这两行（见 `Cargo.toml` 内注释）。
 
 ## 构建与运行
 
@@ -153,18 +149,30 @@ cd linux && cargo run -p oi-app
 
 - debug 构建常驻 RSS ≈ **173 MB**（webkit webview 为主），release 构建待 S7 复测。
 
-### Hooks 注册说明
+### Hooks / 插件安装（S6）
 
-- managed hooks（`oi-hooks --source claude`）注册于两处：
-  1. `~/.claude/settings.json`（标准路径）
-  2. `~/.local/state/omarchy/agents/accounts/claude/glm/settings.json`
-     —— omarchy 通过 `CLAUDE_CONFIG_DIR` 把 claude 指到 per-account 配置，
-     实际生效的是这一处；两者均已备份 `*.bak-open-island-s2`。
-- **PermissionRequest 刻意未注册**（S2 无审批 UI，注册会使 claude 阻塞到
-  超时）；S4 落审批闭环时补。
-- 事件清单：UserPromptSubmit / SessionStart / SessionEnd / Stop /
-  StopFailure / SubagentStart / SubagentStop / Notification(*) /
-  PreToolUse(*) / PostToolUse(*)。
+```sh
+# Claude：默认同时安装 ~/.claude 与 CLAUDE_CONFIG_DIR 指向的账户目录
+./target/debug/oi-hooks install --source claude \
+  --hooks-binary "$PWD/target/debug/oi-hooks"
+
+# Codex：~/.codex/hooks.json + config.toml 的 [features] hooks=true
+./target/debug/oi-hooks install --source codex \
+  --hooks-binary "$PWD/target/debug/oi-hooks"
+
+# OpenCode：复制插件并注册 file:// 引用
+./target/debug/oi-hooks install --source opencode \
+  --plugin-source "$PWD/packaging/opencode-plugin.js"
+```
+
+- 重复安装不修改文件、不生成新备份；实际写入前备份为
+  `*.open-island-backup.<timestamp>`。卸载把 `install` 换成 `uninstall`，仅移除
+  managed 项，保留用户其他 hooks/MCP 配置。
+- Claude 安装 14 个事件（含 PermissionRequest 86400s）；Codex 保持低噪声，只装
+  SessionStart(startup|resume) / UserPromptSubmit / PermissionRequest(3600s) / Stop。
+- 本机 GLM 实际生效目录为
+  `~/.local/state/omarchy/agents/accounts/claude/glm`；默认 `~/.claude` 中的
+  event-sound hooks 会保留。
 
 ## Sprint 3 运行与验证基线（2026-12-01）
 
@@ -208,3 +216,22 @@ cd linux && cargo build -p oi-app && ./target/debug/oi-app
   **展开与收起的真机点击链路待人工验证**（无头环境无法合成点击/焦点），
   其 JS 侧已由 DOM-shim 冒烟覆盖，清单见 `docs/linux-port.md`
   Sprint 3 与反馈修复轮 2。
+
+## Sprint 6 支持矩阵与验证入口
+
+- **Agent**：Claude Code、Codex CLI、OpenCode。Claude 与 OpenCode 有真机事件证据；
+  Codex hooks/rollout/审批协议已测试，但真实模型审批需先 `codex login` 或配置 provider。
+- **终端**：Ghostty 直跑和 Ghostty+tmux 已真机验证；VS Code `code -r`、WezTerm、
+  Zellij 已实现但未在本机完成场景验收（后两者未安装）。
+- **发现/活性**：Claude 与 Codex 各扫描 24h 内最近 40 个 JSONL；进程连续两轮未
+  匹配才移除。OpenCode 映射不明确时保守保活。
+
+```sh
+cargo test --manifest-path Cargo.toml
+node --test ui/tests/done-card.test.js
+node --check packaging/opencode-plugin.js
+node ../scripts/test-opencode-plugin.mjs packaging/opencode-plugin.js
+```
+
+改 Rust 或静态 UI 后必须重新 `cargo build -p oi-app`，再启动
+`./target/debug/oi-app`。本轮未创建 `linux-v0.1.0` tag，留待协调者验收。
