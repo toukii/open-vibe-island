@@ -31,9 +31,9 @@ const NAMESPACE: &str = "open-island";
 ///
 /// 420 = feedback round 2: narrowed from the mac
 /// `preferredTopBarOpenedPanelWidth` (520) because the island read as too
-/// wide on the real machine; 610 = 2 (vertical padding) + 36 (panel header)
-/// + 560 (session list AutoHeight cap) + 10 (footer) + 2, i.e. exactly the
-/// largest shape the island can take.
+/// wide on the real machine; 610 = 2 (vertical padding), 36 (panel header),
+/// 560 (session list AutoHeight cap), 10 (footer) and 2 (padding) summed,
+/// i.e. exactly the largest shape the island can take.
 const WINDOW_LOGICAL_WIDTH: i32 = 420;
 const WINDOW_LOGICAL_HEIGHT: i32 = 610;
 

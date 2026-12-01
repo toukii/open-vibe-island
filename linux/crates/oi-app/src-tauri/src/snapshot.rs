@@ -18,10 +18,35 @@
 //!   else first surfaced; text = jump-target workspace name, else title
 //!   (`islandClosedSpotlight` / `islandClosedLabel`).
 
-use oi_core::events::{AgentSession, AgentTool, SessionPhase, Timestamp};
+use oi_core::events::{AgentSession, AgentTool, JumpTarget, SessionPhase, Timestamp};
 use oi_core::session::SessionState;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// session id → latest jump target of the visible session. Managed Tauri
+/// state: the snapshot push (bridge_daemon) keeps it fresh on every reducer
+/// change, the `jump_to_session` command reads it on a row click. A separate
+/// plain map — the jump path must not touch the reducer or the grid tickets.
+#[derive(Clone, Default)]
+pub struct SessionDirectory {
+    targets: Arc<Mutex<HashMap<String, JumpTarget>>>,
+}
+
+impl SessionDirectory {
+    pub fn replace(&self, targets: HashMap<String, JumpTarget>) {
+        let mut guard = self.targets.lock().expect("session directory mutex poisoned");
+        *guard = targets;
+    }
+
+    pub fn get(&self, session_id: &str) -> Option<JumpTarget> {
+        self.targets
+            .lock()
+            .expect("session directory mutex poisoned")
+            .get(session_id)
+            .cloned()
+    }
+}
 
 /// Stable grid slot per session id (port of the observation-ticket map).
 #[derive(Default)]

@@ -16,9 +16,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use platform::SurfaceState;
+use snapshot::SessionDirectory;
 use tauri::{Emitter, Manager};
 
 mod bridge_daemon;
+mod jump;
 mod platform;
 mod snapshot;
 
@@ -33,7 +35,7 @@ fn main() {
     let forced_degraded = std::env::args().any(|arg| arg == DEGRADED_FLAG);
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ui_probe, set_island_bounds])
+        .invoke_handler(tauri::generate_handler![ui_probe, set_island_bounds, jump_to_session])
         .setup(move |app| {
             let window = app
                 .get_webview_window("main")
@@ -41,6 +43,9 @@ fn main() {
 
             let surface = SurfaceState::new();
             app.manage(surface.clone());
+            // Must exist before the bridge daemon's first push_snapshot
+            // refreshes it (row-click jump reads it).
+            app.manage(SessionDirectory::default());
 
             if forced_degraded {
                 platform::apply_degraded_top_center(&window)?;
@@ -116,4 +121,35 @@ fn set_island_bounds(
     let _ = window.run_on_main_thread(move || {
         platform::apply_island_state(&window_for_main, &state, expanded, bounds);
     });
+}
+
+/// Row-click jump (feedback round 3 / Sprint 6 preview): focus the terminal
+/// window the clicked session lives in. The target comes from the session
+/// directory the snapshot push keeps fresh; matching runs in `jump` (pure
+/// core + hyprctl glue). A miss returns Err(String) — the webview toasts it
+/// and the island stays open; nothing here may crash the shell.
+#[tauri::command]
+fn jump_to_session(
+    directory: tauri::State<SessionDirectory>,
+    session_id: String,
+) -> Result<(), String> {
+    let Some(target) = directory.get(&session_id) else {
+        eprintln!("[open-island] jump miss session={session_id}: not in the session directory");
+        return Err(format!(
+            "session {session_id} has no jump target in the island state store"
+        ));
+    };
+    eprintln!(
+        "[open-island] jump request session={session_id} workspace={:?} terminal={:?} dir={:?} tty={:?}",
+        target.workspace_name,
+        target.terminal_app,
+        target.working_directory,
+        target.terminal_tty
+    );
+    let matched = jump::jump_to(&target)?;
+    eprintln!(
+        "[open-island] jump ok session={session_id} tier={} address={}",
+        matched.tier, matched.address
+    );
+    Ok(())
 }

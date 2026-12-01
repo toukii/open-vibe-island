@@ -555,6 +555,69 @@
   }
 
   // --------------------------------------------------------------------
+  // Row click → jump to the session's window (feedback round 3)
+  // --------------------------------------------------------------------
+
+  var TOAST_MS = 2000;
+  var toastTimer = null;
+
+  function ensureToastEl() {
+    var toast = document.getElementById("panel-toast");
+    if (!toast) {
+      toast = el("div", "panel-toast");
+      toast.id = "panel-toast";
+      toast.setAttribute("role", "status");
+      panelSurfaceEl.appendChild(toast);
+    }
+    return toast;
+  }
+
+  // In-island hint bar, floats up for 2s then fades ("cannot find the
+  // window" and friends). Lives inside .panel-surface, so it is only
+  // reachable while the island is open and stays inside the input region.
+  function showToast(text) {
+    var toast = ensureToastEl();
+    toast.textContent = text;
+    toast.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toast.classList.remove("show");
+      toastTimer = null;
+    }, TOAST_MS);
+  }
+
+  // Event delegation on the list container: row DOM is reused across the
+  // 30s age pushes, so one listener outlives every re-render.
+  function setupRowJump() {
+    sectionsEl.addEventListener("click", function (event) {
+      if (state !== "open" && state !== "opening") return;
+      var target = event.target;
+      var row = target && typeof target.closest === "function" ? target.closest(".row") : null;
+      if (!row) return;
+      var sessionId = row.getAttribute("data-id");
+      if (!sessionId) return;
+
+      var tauri = window.__TAURI__;
+      if (!tauri || !tauri.core || typeof tauri.core.invoke !== "function") {
+        return; // plain-browser demo mode: no Tauri, no jump
+      }
+      var titleEl = row.querySelector(".row-title");
+      var label = (titleEl && titleEl.textContent) || sessionId;
+      probe("jump click session=" + sessionId);
+      tauri.core
+        .invoke("jump_to_session", { sessionId: sessionId })
+        .then(function () {
+          // Focus moved to the terminal; dismiss like the popovers do.
+          collapse("jump");
+        })
+        .catch(function (error) {
+          probe("jump miss session=" + sessionId + " error=" + error);
+          showToast("找不到「" + label + "」的窗口");
+        });
+    });
+  }
+
+  // --------------------------------------------------------------------
   // Snapshot entry point (called by pill.js's listener)
   // --------------------------------------------------------------------
 
@@ -645,6 +708,7 @@
     setBodyState("closed");
     setupDismiss();
     setupCloseButton();
+    setupRowJump();
 
     // Demo hook for plain-browser checks (?demo=1&open=1).
     if (window.location.search.indexOf("open=1") !== -1) {

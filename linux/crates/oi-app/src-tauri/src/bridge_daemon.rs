@@ -21,7 +21,7 @@
 //! fresh without new events (the reference drives the same refresh with a
 //! 30 s `TimelineView`).
 
-use crate::snapshot::{build_snapshot, GridTickets};
+use crate::snapshot::{build_snapshot, GridTickets, SessionDirectory};
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
 use oi_core::events::Timestamp;
 use oi_core::transport::{
@@ -33,7 +33,7 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Tauri event the webview subscribes to (`window.__TAURI__.event.listen`).
 pub const SNAPSHOT_EVENT: &str = "session-snapshot";
@@ -256,13 +256,30 @@ fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
 }
 
 /// Rebuilds the pill snapshot from the reducer state and emits it to the
-/// webview. Cheap (a handful of sessions) and idempotent.
+/// webview. Cheap (a handful of sessions) and idempotent. Also refreshes the
+/// session directory (id → jump target) the row-click jump command reads.
 fn push_snapshot(app: &AppHandle, host: &BridgeHost) {
-    let snapshot = {
+    let (snapshot, jump_targets) = {
         let core = host.core.lock().expect("bridge core mutex poisoned");
         let mut tickets = host.tickets.lock().expect("tickets mutex poisoned");
-        build_snapshot(&core.state, &mut tickets, Timestamp::now())
+        let snapshot = build_snapshot(&core.state, &mut tickets, Timestamp::now());
+        let jump_targets = core
+            .state
+            .sessions()
+            .into_iter()
+            .filter(|session| session.is_visible_in_island())
+            .filter_map(|session| {
+                session
+                    .jump_target
+                    .clone()
+                    .map(|target| (session.id.clone(), target))
+            })
+            .collect();
+        (snapshot, jump_targets)
     };
+    if let Some(directory) = app.try_state::<SessionDirectory>() {
+        directory.replace(jump_targets);
+    }
     if let Err(error) = app.emit(SNAPSHOT_EVENT, &snapshot) {
         eprintln!("[open-island] snapshot emit failed: {error}");
     }
