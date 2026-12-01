@@ -22,14 +22,16 @@
 //! 30 s `TimelineView`).
 
 use crate::lock_watcher::SessionLockState;
-use crate::snapshot::{build_snapshot, GridTickets, SessionDirectory};
+use crate::snapshot::{
+    build_snapshot, completion_notices, CompletionNotice, GridTickets, SessionDirectory,
+};
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
-use oi_core::events::Timestamp;
+use oi_core::events::{SessionPhase, Timestamp};
 use oi_core::transport::{
     BoundedWrite, BridgeCodec, BridgeCommand, BridgeEnvelope, BridgeHello, BridgeListener,
     write_all_fd_bounded,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -206,6 +208,14 @@ fn next_client_id() -> ClientId {
     ClientId(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+fn completed_session_ids(core: &BridgeCore) -> HashSet<String> {
+    core.state
+        .all_sessions()
+        .filter(|session| session.phase == SessionPhase::Completed)
+        .map(|session| session.id.clone())
+        .collect()
+}
+
 /// Managed Tauri state holding the daemon host, so Tauri commands (the S4
 /// `resolve_permission` approval button) can drive the same BridgeCore the
 /// socket loop serves. `None` state = the daemon failed to bind; commands
@@ -228,12 +238,15 @@ pub fn submit_ui_command(app: &AppHandle, command: BridgeCommand) {
         return;
     };
     let host = &state.0;
-    let actions = {
+    let (actions, notices) = {
         let mut core = host.core.lock().expect("bridge core mutex poisoned");
-        core.handle_command(UI_COMMAND_CLIENT, command, Timestamp::now())
+        let completed_before = completed_session_ids(&core);
+        let actions = core.handle_command(UI_COMMAND_CLIENT, command, Timestamp::now());
+        let notices = completion_notices(&core.state, &actions.broadcast, &completed_before);
+        (actions, notices)
     };
     dispatch_actions(host, &actions);
-    push_snapshot(app, host);
+    push_snapshot_with_notices(app, host, notices);
 }
 
 /// Re-publishes the latest reducer state after the lock watcher restores the
@@ -310,21 +323,28 @@ fn serve_client(
         };
 
         let mut handled_any = false;
+        let mut notices = Vec::new();
         for envelope in envelopes {
             let BridgeEnvelope::Command(command) = envelope else {
                 continue;
             };
-            let actions = {
+            let (actions, command_notices) = {
                 let mut core = host.core.lock().expect("bridge core mutex poisoned");
-                core.handle_command(client_id, *command, Timestamp::now())
+                let completed_before = completed_session_ids(&core);
+                let actions = core.handle_command(client_id, *command, Timestamp::now());
+                let notices =
+                    completion_notices(&core.state, &actions.broadcast, &completed_before);
+                (actions, notices)
             };
             handled_any = true;
+            notices.extend(command_notices);
             dispatch_actions(&host, &actions);
         }
 
         if handled_any {
-            // The reducer state moved; push the derived snapshot.
-            push_snapshot(&app, &host);
+            // The reducer state moved; push the derived snapshot. Completion
+            // notices ride this push only, never the 30-second age refresh.
+            push_snapshot_with_notices(&app, &host, notices);
         }
     }
 
@@ -436,13 +456,18 @@ fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
 /// webview. Cheap (a handful of sessions) and idempotent. Also refreshes the
 /// session directory (id → jump target) the row-click jump command reads.
 fn push_snapshot(app: &AppHandle, host: &BridgeHost) {
+    push_snapshot_with_notices(app, host, Vec::new());
+}
+
+fn push_snapshot_with_notices(app: &AppHandle, host: &BridgeHost, notices: Vec<CompletionNotice>) {
     if host.lock_state.is_locked() {
         return;
     }
     let (snapshot, jump_targets) = {
         let core = host.core.lock().expect("bridge core mutex poisoned");
         let mut tickets = host.tickets.lock().expect("tickets mutex poisoned");
-        let snapshot = build_snapshot(&core.state, &mut tickets, Timestamp::now());
+        let mut snapshot = build_snapshot(&core.state, &mut tickets, Timestamp::now());
+        snapshot.completion_notices = notices;
         let jump_targets = core
             .state
             .sessions()

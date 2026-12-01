@@ -18,7 +18,7 @@
 //!   else first surfaced; text = jump-target workspace name, else title
 //!   (`islandClosedSpotlight` / `islandClosedLabel`).
 
-use oi_core::events::{AgentSession, AgentTool, JumpTarget, SessionPhase, Timestamp};
+use oi_core::events::{AgentEvent, AgentSession, AgentTool, JumpTarget, SessionPhase, Timestamp};
 use oi_core::session::SessionState;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -119,6 +119,80 @@ pub struct ApprovalView {
     pub secondary_action_title: String,
 }
 
+/// One transient completion notification. Unlike the session rows, this is
+/// event-scoped: age refreshes carry an empty list, so a completed session does
+/// not reopen the card every 30 seconds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionNotice {
+    pub session_id: String,
+    pub title: String,
+    pub agent: String,
+    pub brand_color: String,
+    /// Markdown body. Empty selects the completion card's default done label.
+    pub summary: String,
+    pub completed_at_ms: i64,
+}
+
+fn completion_summary(session: &AgentSession) -> String {
+    let last_assistant = session
+        .codex_metadata
+        .as_ref()
+        .and_then(|metadata| metadata.last_assistant_message.as_ref())
+        .or_else(|| {
+            session
+                .claude_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.last_assistant_message.as_ref())
+        })
+        .or_else(|| {
+            session
+                .open_code_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.last_assistant_message.as_ref())
+        });
+    let summary = last_assistant.unwrap_or(&session.summary).trim();
+    if summary == SessionPhase::Completed.display_name() {
+        String::new()
+    } else {
+        summary.to_string()
+    }
+}
+
+/// Ports AppModel's completion-notification gates: interrupt and an already
+/// completed session never notify. Multiple sessions retain broadcast order so
+/// the webview can present them as a FIFO rather than replacing each other.
+pub fn completion_notices(
+    state: &SessionState,
+    events: &[AgentEvent],
+    completed_before: &std::collections::HashSet<String>,
+) -> Vec<CompletionNotice> {
+    let mut notified = std::collections::HashSet::new();
+    events
+        .iter()
+        .filter_map(|event| {
+            let AgentEvent::SessionCompleted(payload) = event else {
+                return None;
+            };
+            if payload.is_interrupt == Some(true)
+                || completed_before.contains(&payload.session_id)
+                || !notified.insert(payload.session_id.clone())
+            {
+                return None;
+            }
+            let session = state.session(&payload.session_id)?;
+            Some(CompletionNotice {
+                session_id: session.id.clone(),
+                title: session.title.clone(),
+                agent: session.tool.display_name().to_string(),
+                brand_color: session.tool.brand_color_hex().to_string(),
+                summary: completion_summary(session),
+                completed_at_ms: payload.timestamp.as_millis(),
+            })
+        })
+        .collect()
+}
+
 /// One session row of the snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -170,6 +244,9 @@ pub struct PillSnapshot {
     pub running_count: usize,
     pub waiting_count: usize,
     pub completed_count: usize,
+    /// New non-interrupt completions from this command step only (S5).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub completion_notices: Vec<CompletionNotice>,
     /// Server clock at push time (ms since 1970) for age interpolation.
     pub server_now_ms: i64,
 }
@@ -310,6 +387,7 @@ pub fn build_snapshot(
         sessions,
         list_sessions,
         overflow,
+        completion_notices: Vec::new(),
         server_now_ms: now.as_millis(),
     }
 }
@@ -601,5 +679,85 @@ mod tests {
         );
         let snapshot = build_snapshot(&state, &mut tickets, Timestamp::from_millis(3_000));
         assert!(snapshot.list_sessions[0].approval.is_none(), "resolved card drops");
+    }
+
+    #[test]
+    fn completion_notice_prefers_markdown_assistant_message_and_suppresses_repeats() {
+        let mut state = SessionState::new();
+        state.apply(&started_event("a", AgentTool::ClaudeCode, 1_000));
+        state.apply(&activity("a", SessionPhase::Running, 1_100));
+        state.apply(&AgentEvent::ClaudeSessionMetadataUpdated(
+            oi_core::events::ClaudeSessionMetadataUpdated {
+                session_id: "a".into(),
+                claude_metadata: oi_core::events::ClaudeSessionMetadata {
+                    last_assistant_message: Some("# Shipped\n\n- Markdown body".into()),
+                    ..Default::default()
+                },
+                timestamp: Timestamp::from_millis(1_400),
+            },
+        ));
+        let event = completed("a", 1_500, false);
+        state.apply(&event);
+
+        let notices = completion_notices(&state, &[event.clone()], &Default::default());
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].session_id, "a");
+        assert_eq!(notices[0].summary, "# Shipped\n\n- Markdown body");
+        assert_eq!(notices[0].completed_at_ms, 1_500);
+
+        let completed_before = std::collections::HashSet::from(["a".to_string()]);
+        assert!(completion_notices(&state, &[event], &completed_before).is_empty());
+    }
+
+    #[test]
+    fn completion_notice_skips_interrupt_and_uses_default_for_empty_summary() {
+        let mut state = SessionState::new();
+        state.apply(&started_event("a", AgentTool::ClaudeCode, 1_000));
+        state.apply(&activity("a", SessionPhase::Running, 1_100));
+        let event = AgentEvent::SessionCompleted(SessionCompleted {
+            session_id: "a".into(),
+            summary: "Completed".into(),
+            timestamp: Timestamp::from_millis(1_500),
+            is_interrupt: None,
+            is_session_end: None,
+        });
+        state.apply(&event);
+        let notices = completion_notices(&state, &[event], &Default::default());
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].summary, "");
+
+        state.apply(&started_event("b", AgentTool::ClaudeCode, 2_000));
+        state.apply(&activity("b", SessionPhase::Running, 2_100));
+        let interrupt = AgentEvent::SessionCompleted(SessionCompleted {
+            session_id: "b".into(),
+            summary: "Interrupted".into(),
+            timestamp: Timestamp::from_millis(2_500),
+            is_interrupt: Some(true),
+            is_session_end: None,
+        });
+        state.apply(&interrupt);
+        assert!(completion_notices(&state, &[interrupt], &Default::default()).is_empty());
+    }
+
+    #[test]
+    fn completion_notices_keep_multiple_sessions_in_event_order() {
+        let mut state = SessionState::new();
+        for id in ["first", "second"] {
+            state.apply(&started_event(id, AgentTool::Codex, 1_000));
+            state.apply(&activity(id, SessionPhase::Running, 1_100));
+        }
+        let events = vec![
+            completed("first", 2_000, false),
+            completed("second", 2_100, false),
+        ];
+        for event in &events {
+            state.apply(event);
+        }
+        let notices = completion_notices(&state, &events, &Default::default());
+        let ids: Vec<&str> = notices
+            .iter()
+            .map(|notice| notice.session_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["first", "second"]);
     }
 }
