@@ -22,7 +22,15 @@
  * Animation parameters (research-report §2.3):
  *   expand:  spring(response 0.42, dampingFraction 0.8)
  *   collapse: timingCurve(0.4, 0, 0.2, 1, 0.45) over 0.30s
- *   cross-fade: easeOut 0.18s; expand fade-in delay 0.12s; unmount 0.36s
+ *   cross-fade: easeOut 0.18s; the revealed layer waits 0.06s — less than
+ *   the 0.18s fade of the layer being dismissed — so the two content
+ *   layers overlap and some island content is visible at every instant
+ *   (feedback round 4: no "island disappears" gap during the morph; the
+ *   silhouette itself never disappears, ADR-7 keeps interpolating the
+ *   path). Content layers are never unmounted (no display:none) —
+ *   opacity + pointer-events only, which also makes every fade run
+ *   deterministically instead of being skipped when a layer re-enters
+ *   from display:none.
  */
 
 (function () {
@@ -60,7 +68,6 @@
   var EXPAND_RESPONSE = 0.42;
   var EXPAND_DAMPING = 0.8;
   var COLLAPSE_DURATION = 0.3;
-  var UNMOUNT_DELAY_MS = 360;
   var POINTER_GRACE_MS = 150;
   // island-blur suppression (feedback round 2, "close button cannot be
   // clicked"): the real-machine log showed every expand followed by a
@@ -93,7 +100,6 @@
   var fromRect = CLOSED;
   var toRect = CLOSED;
   var animator = null;
-  var unmountTimer = null;
   var pointerTimer = null;
   var lastSnapshot = null;
   // island-blur suppression state (see the grace constants above).
@@ -570,15 +576,22 @@
 
   function expand(reason) {
     if (state === "open" || state === "opening") return;
-    if (unmountTimer) { clearTimeout(unmountTimer); unmountTimer = null; }
 
     // Content must exist before measuring; empty list renders the hint.
     renderPanel(lastSnapshot || { listSessions: [], serverNowMs: Date.now() });
 
     setBodyState("opening");
-    panelSurfaceEl.style.display = "";
     expandedAt = Date.now();
     var target = measureOpenRect();
+    // Timing evidence for the real-machine log: morph start + the settle
+    // "panel open" line bracket the transition; the SVG path is rewritten
+    // on every in-between frame (never cleared), so the island silhouette
+    // is visible throughout (ADR-7).
+    var from = currentRect();
+    probe(
+      "morph start expand from=" + Math.round(from.w) + "x" + Math.round(from.h) +
+        " to=" + Math.round(target.w) + "x" + Math.round(target.h)
+    );
 
     animateRect(target, function (onUpdate, onSettle) {
       var spring = new window.OpenIslandSpring.Spring({
@@ -600,19 +613,17 @@
 
     pushBounds(true, target);
     pillEl.classList.add("hidden");
-    unmountTimer = setTimeout(function () {
-      pillEl.style.display = "none";
-      unmountTimer = null;
-    }, UNMOUNT_DELAY_MS);
   }
 
   function collapse(reason) {
     if (state === "closed" || state === "closing") return;
     if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
-    if (unmountTimer) { clearTimeout(unmountTimer); unmountTimer = null; }
 
     setBodyState("closing");
-    pillEl.style.display = "";
+    var from = currentRect();
+    probe(
+      "morph start collapse from=" + Math.round(from.w) + "x" + Math.round(from.h) + " to=240x38"
+    );
 
     animateRect(CLOSED, function (onUpdate, onSettle) {
       var curve = new window.OpenIslandSpring.TimingCurve({
@@ -625,7 +636,6 @@
       return { cancel: function () { curve.stop(); } };
     }, function () {
       setBodyState("closed");
-      panelSurfaceEl.style.display = "none";
       lastPainted = null;
       fromRect = toRect = CLOSED;
       applyRect(CLOSED);
@@ -634,10 +644,6 @@
 
     pushBounds(false, CLOSED);
     pillEl.classList.remove("hidden");
-    unmountTimer = setTimeout(function () {
-      panelSurfaceEl.style.display = "none";
-      unmountTimer = null;
-    }, UNMOUNT_DELAY_MS);
   }
 
   function panelCountsLine() {
@@ -818,7 +824,6 @@
       return;
     }
     applyRect(CLOSED);
-    panelSurfaceEl.style.display = "none";
     setBodyState("closed");
     setupDismiss();
     setupCloseButton();

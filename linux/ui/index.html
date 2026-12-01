@@ -32,8 +32,11 @@
 
       The morph interpolates (x, w, h, r) of ONE parametric path (ADR-7):
       expand spring(response 0.42, damping 0.8), collapse
-      timingCurve(0.4, 0, 0.2, 1, 0.45) over 0.3s; contents cross-fade
-      (easeOut 0.18, expand fade-in delay 0.12s, unmount after 0.36s).
+      timingCurve(0.4, 0, 0.2, 1, 0.45) over 0.3s. Contents cross-fade with
+      OVERLAPPING windows (easeOut 0.18s; the revealed layer waits 0.06s,
+      less than the outgoing layer's 0.18s fade) so some island content is
+      visible at every instant — the silhouette never disappears and the
+      content layers are never unmounted.
 
       Static page, no build chain: state arrives on the `session-snapshot`
       Tauri event and is rendered by pill.js / island.js via

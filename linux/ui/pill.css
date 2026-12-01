@@ -20,10 +20,18 @@
  *   .panel-surface  — expanded content, height driven inline by island.js
  *                     every animation frame
  * body[data-island] ("open" | "closed") cross-fades the content layers:
- * ease-out 0.18s, the layer being revealed waits 0.12s so the silhouette
- * morph gets a head start (research §2.3); the dismissed layer starts
- * immediately. The Wayland input region (Rust side) tracks the same shapes,
- * so the transparent remainder stays click-through.
+ * ease-out 0.18s; the dismissed layer starts immediately, the revealed
+ * layer waits only 0.06s — i.e. it starts BEFORE the outgoing layer
+ * finished fading (0.06 < 0.18) — so at every instant of the morph at
+ * least one content layer is visibly on screen (feedback round 4: the
+ * old 0.12s delay let the pill fully vanish before the panel appeared,
+ * which read as "the notch disappears"). The silhouette itself never
+ * disappears: ADR-7 keeps interpolating the one SVG path every frame.
+ * Both layers stay mounted permanently (opacity + pointer-events only,
+ * no display:none) so the fades always run instead of being skipped on
+ * re-entry from display:none. The Wayland input region (Rust side)
+ * tracks the same shapes, so the transparent remainder stays
+ * click-through.
  */
 
 :root {
@@ -100,8 +108,9 @@ body[data-island="open"] .pill {
 }
 
 body[data-island="closed"] .pill {
-  opacity: 1; /* revealed late — silhouette morphs first */
-  transition-delay: 0.12s;
+  opacity: 1; /* revealed while the panel is still fading out — the two
+                 fades overlap (silhouette still morphs first, ADR-7) */
+  transition-delay: 0.06s;
 }
 
 .pill-row {
@@ -319,9 +328,10 @@ body[data-island="closed"] .pill {
 }
 
 body[data-island="open"] .panel-surface {
-  opacity: 1; /* revealed late — silhouette morphs first */
+  opacity: 1; /* starts BEFORE the pill finished fading (0.06s < the pill's
+                 0.18s fade-out) — content overlap, no visible gap */
   pointer-events: auto;
-  transition-delay: 0.12s;
+  transition-delay: 0.06s;
 }
 
 body[data-island="closed"] .panel-surface {
