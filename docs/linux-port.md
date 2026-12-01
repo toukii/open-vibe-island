@@ -1,6 +1,6 @@
 # Linux 版移植：架构决策记录（ADR）
 
-状态：Sprint 2 完成 · 2026-12-01 · 负责人：developer（壳工程）
+状态：Sprint 5 完成 · 2026-12-02 · 负责人：developer（壳工程）
 上游计划：`build-plan.md`（Sprint 0/2 章节 + 风险清单 R1/R2/R3）
 视觉规格：`research-report.md` §2（墨色 `#0d0d0f` / 纸色 `#f1ead9` / 圆角 22 /
 V6ClosedPillShape 平顶 + 底部半圆药丸）
@@ -427,3 +427,52 @@ header、滚动区和 footer；其 x/width/bottom-radius 与 SVG morph 每帧共
 同一行且 section 顶层 childList 变更为 0、bounds 新增调用为 0；running→completed
 仍复用行且 pulse/class 正确；背景计算色为 `rgb(13,13,15)`、宽 420px、高度等于完整
 面板并包含左右发丝线。所有前端脚本通过 `node --check`。
+
+---
+
+## Sprint 5 — 完成卡 + 通知模式（2026-12-02）
+
+### ADR-9：完成通知是事件负载，不是 completed 状态的重复投影
+
+`PillSnapshot` 新增一次性 `completionNotices`。bridge 在执行命令前记录已完成会话，
+只给本次 broadcast 中**新进入 completed 且 `isInterrupt != true`** 的事件生成通知；
+30s age refresh、重复 Stop 和 SessionEnd interrupt 均不重复弹卡。通知顺序保持事件
+broadcast 顺序，多个会话由 webview 排队。
+
+摘要优先级对齐 `AgentSession.completionAssistantMessageText`：Codex / Claude /
+OpenCode metadata 的 `lastAssistantMessage` 优先，session `summary` 兜底；空串与
+`Completed` 使用卡内默认「完成」。通知负载独立于普通列表行，后续 30s 快照不会重放。
+
+### ADR-10：独立瞬态 surface + FIFO，不覆盖旧卡
+
+- 完成卡与手动会话列表是两个内容层，共享既有 420px morph 壳和 input region；
+  列表的 pointer-leave 收起仍然不存在。完成卡自己监听 `pointerenter`，指针一进入
+  即提前收起；否则每张卡各自计时 10s。
+- **多会话采用 FIFO**。mac 当前实现并未排队：未悬停时新通知会替换旧通知，悬停时只
+  暂缓替换。本 Sprint 任务明确要求连续完成不互相覆盖，因此这里有意改为依次展示；
+  用户手动打开列表期间到达的通知也等待列表关闭。
+- Markdown 使用固定版本 `marked@12.0.2` + `DOMPurify@3.2.4` 的 minified UMD，
+  vendor 在 `linux/ui/vendor/`，继续无构建链。DOMPurify 使用显式标签/属性白名单，
+  禁止 script/iframe/object/embed/form 等节点；事件属性不在白名单，图片也不放行，
+  避免摘要触发远程资源请求。标题、列表、代码块、引用和表格有基础样式，不做高亮主题。
+- 完成事件复用审批的 `popPill`：同一个 `spring.js` Spring(response 0.3,
+  dampingFraction 0.5)，scale 1.04；没有完成卡专属 CSS 弹跳动画。
+- 真机发现 WebKit morph 的 rAF 未自然 settle，导致收起完成后队列永远等待。现有
+  `animateRect` 增加 watchdog（展开 1200ms、收起 450ms）：只在驱动未结束时提交目标
+  rect 并执行原 onDone，仍由原 Spring/TimingCurve 驱动动画，不新增第二套动画。
+
+### Sprint 5 验证记录
+
+- `node --test linux/ui/tests/done-card.test.js`：7/7。无头 DOM shim 断言标题/列表/
+  代码块 DOM、白名单配置、10s 定时、pointerenter 提前收、FIFO、手动列表期间等待、
+  interrupt/重复事件不弹、默认「完成」。全部前端及 vendor JS 通过 `node --check`。
+- `cargo test --manifest-path linux/Cargo.toml`：93 passed / 0 failed / 1 ignored
+  （既有真机 jump 测试）。仅有既有 unused/dead-code/unreachable-pattern warnings。
+- 真机经 `oi-hooks --source claude` 连续注入 Markdown、第二会话完成和 interrupt。
+  `ui-render` 首卡为 `headings=1 lists=1 codeBlocks=1 scripts=0 handlers=0`；首卡
+  `reason=timeout` 收起后才出现第二卡，两卡均有 `completion popping … scale=1.04`，
+  第二卡同样 10s 收起；日志无任何 `s5-final-interrupt` 卡片/present 记录。
+- 真机日志：`/tmp/open-island-s5-final.log`。oi-app 已用最终构建重启并保持运行。
+
+验证缺口：hover 提前收由无头 DOM 测试覆盖，未用真实指针自动化复测；最终视觉、
+长 Markdown 滚动和 watchdog 兜底后的观感留用户验收。
