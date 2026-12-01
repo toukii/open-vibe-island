@@ -292,3 +292,28 @@ input region、SVG 画布同步）；会话行改两行（点+标题 / 摘要+�
 ①title 含 workspace/workdir basename ②class 含 terminalApp
 ③pid∈TTY 进程集；命中 focuswindow+focusworkspace，未命中岛内 2s toast。
 7 fixture 用例 + 真机 hyprctl 测试，15/15 绿。
+
+### Sprint 4 验证记录（真机，2026-12-01）
+
+三个语义裁定（对齐 Swift 原版）：
+1. Allow 也写 stdout（`behavior:"allow"` + updatedInput），"仅阻断决定写
+   stdout" 解释为「仅 directive 响应写 stdout，acknowledged 不写」；
+2. 超时档位（45s/1h/24h）在 hook CLI 侧；服务端仅断连释放 pending，
+   迟到 resolve 走 "no longer active" no-op；
+3. 审批按钮语义 Deny=secondary / Allow Once=primary（warning 色 #d98c26）。
+
+真机 E2E（注入 fixtures/claude/permission-request.json → oi-hooks 阻塞 →
+socket 写 resolvePermission envelope）：
+- **Deny 闭环**：hook exit 0，stdout `behavior:"deny"` + message 逐字节
+  对齐 docs/hooks.md 的 Claude Code 协议形状；
+- **Allow 闭环**：stdout `behavior:"allow"` + updatedInput==toolInput；
+- **断链 fail-open**：审批等待中 pkill oi-app → hook 立即 exit 0、零 stdout
+  （agent 永不卡死）；45s 超时档位由单测覆盖（tier 常数断言 +
+  OPEN_ISLAND_HOOK_TIMEOUT_SECS 只缩不涨）；
+- **审批链路两个真 bug（E2E 揪出）**：
+  a. 死客户端无界阻塞写 + 全局锁 → 整桥卡死（bounded write 修复）；
+  b. serve_client 阻塞读持客户端锁 → directive 永远送不到空闲 hook
+     （poll 门控非阻塞读修复）。b 是 a 之下 directive 不可达的最终根因。
+
+验证缺口：真实 UI 点击 Allow/Deny 留用户验收（headless 无法合成点击）；
+Codex 阻断路径只接了协议位与 golden，真机验证按计划放 S6。
