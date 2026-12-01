@@ -111,6 +111,10 @@ pub struct PillSnapshot {
     pub sessions: Vec<SessionView>,
     /// Sessions hidden behind the overflow cell (0 when none).
     pub overflow: usize,
+    /// The full surfaced session set for the expanded list (S3), uncapped —
+    /// the pill grid caps at 7+overflow, the list shows everything and
+    /// scrolls past 560 px (`IslandPanelView.maxSessionListHeight`).
+    pub list_sessions: Vec<SessionView>,
     /// `idle | running | waiting` — the UnifiedBars aggregate state.
     pub bars_mode: &'static str,
     /// Spotlight center label (workspace/title), `None` when nothing lives.
@@ -213,6 +217,12 @@ pub fn build_snapshot(
         surfaced.iter().map(|s| s.id.clone()).collect();
     tickets.prune(&live_ids);
 
+    // Expanded list (S3): the full surfaced set, uncapped.
+    let list_sessions: Vec<SessionView> = ordered
+        .iter()
+        .map(|session| session_view(session, now))
+        .collect();
+
     // Tile cap (AppModel.islandClosedRightSlotContent): ≤9 all, else 7 + N.
     let (tile_sessions, overflow) = if ordered.len() > 9 {
         let overflow = ordered.len() - GRID_TILE_CAP;
@@ -242,6 +252,7 @@ pub fn build_snapshot(
         waiting_count,
         completed_count,
         sessions,
+        list_sessions,
         overflow,
         server_now_ms: now.as_millis(),
     }
@@ -400,6 +411,27 @@ mod tests {
         assert_eq!(snapshot.sessions.len(), 9);
         assert_eq!(snapshot.overflow, 0);
         assert_eq!(snapshot.bars_mode, "idle");
+    }
+
+    #[test]
+    fn list_sessions_is_uncapped_while_grid_stays_capped() {
+        let mut state = SessionState::new();
+        for i in 0..20 {
+            let id = format!("s{i}");
+            state.apply(&started_event(&id, AgentTool::Codex, 1_000 + i));
+            state.apply(&activity(&id, SessionPhase::Running, 1_100 + i));
+        }
+        let mut tickets = GridTickets::default();
+        let snapshot = build_snapshot(&state, &mut tickets, Timestamp::from_millis(5_000));
+
+        // Expanded list (S3): every surfaced session, first-seen order.
+        assert_eq!(snapshot.list_sessions.len(), 20);
+        assert_eq!(snapshot.list_sessions[0].id, "s0");
+        assert_eq!(snapshot.list_sessions[19].id, "s19");
+        // Collapsed grid: unchanged 7 + overflow cap.
+        assert_eq!(snapshot.sessions.len(), 7);
+        assert_eq!(snapshot.overflow, 13);
+        assert_eq!(snapshot.running_count, 20);
     }
 
     #[test]

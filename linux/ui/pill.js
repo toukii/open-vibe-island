@@ -1,10 +1,14 @@
 /*
- * pill.js — S2 renderer for the live collapsed pill.
+ * pill.js — renderer for the collapsed pill (S2) + its expand entry (S3).
  *
  * Data flow: the Rust state store pushes `session-snapshot` events (see
  * crates/oi-app/src-tauri/src/{bridge_daemon,snapshot}.rs); this file only
  * renders. No framework, no build chain — window.__TAURI__ from
  * withGlobalTauri provides event.listen / core.invoke (ADR-5).
+ *
+ * The pill silhouette itself is owned by island.js (the S3 morph drives the
+ * one shared SVG path); this file keeps the pill's CONTENT alive and hands
+ * clicks to the island shell.
  *
  * Ports the reference renderers (read-only Swift):
  * - V6RightSlotView.balancedRows / cellGeometry / splitIntoRows
@@ -21,15 +25,9 @@
   var pillEl = document.getElementById("pill");
 
   // --------------------------------------------------------------------
-  // Pill silhouette (shapes/pill-path.js) + hover spring (spring.js)
+  // Hover spring (spring.js) — only meaningful while collapsed; island.js
+  // flips data-state on <body> so the transform is inert otherwise.
   // --------------------------------------------------------------------
-
-  function setupShape() {
-    var pathEl = document.getElementById("pill-path");
-    if (!pathEl || !window.OpenIslandShapes) return;
-    // Match the fixed surface geometry (tauri.conf.json windows[0]).
-    pathEl.setAttribute("d", window.OpenIslandShapes.pillPath(340, 38));
-  }
 
   // IslandChromeMetrics.closedHoverScale + its spring parameters.
   var HOVER_SCALE = 1.028;
@@ -43,10 +41,12 @@
       dampingFraction: HOVER_DAMPING,
       initial: 1,
       onUpdate: function (value) {
+        if (document.body.getAttribute("data-island") !== "closed") return;
         pillEl.style.transform = "scale(" + value + ")";
       },
     });
     pillEl.addEventListener("mouseenter", function () {
+      if (document.body.getAttribute("data-island") !== "closed") return;
       spring.setTarget(HOVER_SCALE);
     });
     pillEl.addEventListener("mouseleave", function () {
@@ -172,6 +172,9 @@
     if (tauri && tauri.event && typeof tauri.event.listen === "function") {
       tauri.event.listen("session-snapshot", function (event) {
         render(payloadOf(event));
+        if (window.OpenIslandIsland) {
+          window.OpenIslandIsland.renderSnapshot(payloadOf(event));
+        }
       });
       return true;
     }
@@ -220,11 +223,12 @@
         out.push({
           id: "demo-" + i,
           tool: i % 2 ? "codex" : "claudeCode",
+          agent: i % 2 ? "Codex" : "Claude Code",
           brandColor: i % 2 ? "#4aa3df" : "#d97742",
           phase: phase,
           attention: attention,
           title: "session " + i,
-          summary: "",
+          summary: "Working on task " + i,
           updatedAtMs: Date.now(),
           firstSeenAtMs: Date.now(),
           ageSeconds: 0,
@@ -233,25 +237,34 @@
       return out;
     }
 
+    var now = Date.now();
     var stages = [
-      { sessions: [], barsMode: "idle", label: null, runningCount: 0, waitingCount: 0, completedCount: 0, serverNowMs: Date.now() },
-      { sessions: [claude("running", false)], barsMode: "running", label: "open-island", runningCount: 1, waitingCount: 0, completedCount: 0, serverNowMs: Date.now() },
-      { sessions: [claude("running", false), codex("completed", false)], barsMode: "running", label: "open-island", runningCount: 1, waitingCount: 0, completedCount: 1, serverNowMs: Date.now() },
-      { sessions: [claude("waitingForApproval", true), codex("completed", false)], barsMode: "waiting", label: "open-island", runningCount: 0, waitingCount: 1, completedCount: 1, serverNowMs: Date.now() },
-      { sessions: fill(7, "running", false), barsMode: "running", label: "7 sessions", runningCount: 7, waitingCount: 0, completedCount: 0, serverNowMs: Date.now() },
-      { sessions: fill(7, "completed", false), overflow: 3, barsMode: "idle", label: "10 sessions", runningCount: 0, waitingCount: 0, completedCount: 10, serverNowMs: Date.now() },
+      { sessions: [], listSessions: [], barsMode: "idle", label: null, runningCount: 0, waitingCount: 0, completedCount: 0, serverNowMs: now },
+      { sessions: [claude("running", false)], listSessions: [claude("running", false)], barsMode: "running", label: "open-island", runningCount: 1, waitingCount: 0, completedCount: 0, serverNowMs: now },
+      { sessions: [claude("running", false), codex("completed", false)], listSessions: [claude("running", false), codex("completed", false)], barsMode: "running", label: "open-island", runningCount: 1, waitingCount: 0, completedCount: 1, serverNowMs: now },
+      { sessions: [claude("waitingForApproval", true), codex("completed", false)], listSessions: [claude("waitingForApproval", true), codex("completed", false)], barsMode: "waiting", label: "open-island", runningCount: 0, waitingCount: 1, completedCount: 1, serverNowMs: now },
+      { sessions: fill(7, "running", false), listSessions: fill(20, "running", false), overflow: 0, barsMode: "running", label: "20 sessions", runningCount: 20, waitingCount: 0, completedCount: 0, serverNowMs: now },
+      { sessions: fill(7, "completed", false), listSessions: fill(10, "completed", false), overflow: 3, barsMode: "idle", label: "10 sessions", runningCount: 0, waitingCount: 0, completedCount: 10, serverNowMs: now },
     ];
     var step = 0;
     function tick() {
       render(stages[step % stages.length]);
+      if (window.OpenIslandIsland) {
+        window.OpenIslandIsland.renderSnapshot(stages[step % stages.length]);
+      }
       step += 1;
     }
     tick();
     setInterval(tick, 2200);
   }
 
-  setupShape();
   setupHover();
+
+  // Expand entry (S3): click the pill → island shell morph. The handler is
+  // registered by island.js; guarded so load order never breaks the pill.
+  pillEl.addEventListener("click", function () {
+    if (window.OpenIslandIsland) window.OpenIslandIsland.expand("pill-click");
+  });
 
   var live = connect();
   if (!live && window.location.search.indexOf("demo") !== -1) {

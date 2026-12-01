@@ -1,0 +1,614 @@
+/*
+ * island.js — S3 island shell: pill ↔ expanded surface morph + session list.
+ *
+ * Ports the macOS reference (all read-only Swift):
+ * - OverlayPanelController: the window is permanently the OPENED size and
+ *   never resizes; closed/opened are two cross-fading surfaces inside it.
+ *   The Linux layer surface mirrors that (ADR-6): 520x610 always, input
+ *   region follows the visible shape via the `set_island_bounds` command.
+ * - OpenedIslandSurfaceShape(.topBar) = V6ClosedPillShape(cornerRadius: 22):
+ *   collapsed (340×38, r19) and expanded (520×H, r22) share ONE parametric
+ *   path, so the morph is a per-frame (x, w, h, r) interpolation — no
+ *   general path morphing, which is what keeps it smooth in webkit (ADR-7).
+ * - IslandPanelView.swift:556–864: overview header, state sections
+ *   (Needs approval / Needs answer / In progress / Just done / Idle) with
+ *   count badges, rows with status dot / title / summary / agent badge /
+ *   monospace age, AutoHeightScrollView cap 560px.
+ * - Dismiss entries (ADR-8): Esc keydown, pointer leaving the island
+ *   (150ms grace), click outside = keyboard loss while expanded
+ *   (`island-blur` event from the GTK is-active hook).
+ *
+ * Animation parameters (research-report §2.3):
+ *   expand:  spring(response 0.42, dampingFraction 0.8)
+ *   collapse: timingCurve(0.4, 0, 0.2, 1, 0.45) over 0.30s
+ *   cross-fade: easeOut 0.18s; expand fade-in delay 0.12s; unmount 0.36s
+ */
+
+(function () {
+  "use strict";
+
+  // --------------------------------------------------------------------
+  // Geometry — must match platform/layer_shell.rs WINDOW_LOGICAL_*.
+  // --------------------------------------------------------------------
+
+  var SURFACE_W = 520;
+  var SURFACE_H = 610;
+  var CLOSED = { x: 90, y: 0, w: 340, h: 38, r: 19 };
+  var OPEN_BASE = { x: 0, y: 0, w: 520, h: 610, r: 22 };
+  var HEADER_H = 36;
+  var FOOTER_H = 10;
+  var V_PADDING = 2;
+  var LIST_CAP = 560; // IslandPanelView.maxSessionListHeight
+
+  // IslandDesignPalette.Status (IslandDesignPalette.swift).
+  var TINT = {
+    approval: "#f4a4a4",
+    answer: "#ffd58a",
+    running: "#6ea7ff",
+    completed: "#6fb982",
+    inactive: "rgba(241, 234, 217, 0.38)",
+    idleSection: "rgba(241, 234, 217, 0.35)",
+  };
+
+  // AgentSession thresholds (AgentSession+Presentation.swift).
+  var STALE_COMPLETED_S = 5 * 60;     // Just done → Idle fold
+  var ACTIVITY_THRESHOLD_S = 20 * 60; // presence active → inactive
+
+  var EXPAND_RESPONSE = 0.42;
+  var EXPAND_DAMPING = 0.8;
+  var COLLAPSE_DURATION = 0.3;
+  var UNMOUNT_DELAY_MS = 360;
+  var POINTER_GRACE_MS = 150;
+
+  // --------------------------------------------------------------------
+  // Elements + state
+  // --------------------------------------------------------------------
+
+  var bodyEl = document.body;
+  var pathEl = document.getElementById("island-path");
+  var pillEl = document.getElementById("pill");
+  var panelSurfaceEl = document.getElementById("panel-surface");
+  var panelEl = document.getElementById("panel");
+  var sectionsEl = document.getElementById("sections");
+  var overviewEl = document.getElementById("overview");
+  var emptyEl = document.getElementById("panel-empty");
+
+  // closed | opening | open | closing — drives CSS cross-fade via
+  // body[data-island].
+  var state = "closed";
+  var fromRect = CLOSED;
+  var toRect = CLOSED;
+  var animator = null;
+  var unmountTimer = null;
+  var pointerTimer = null;
+  var lastSnapshot = null;
+  // Last rect painted by the morph animator — exactly where the animation
+  // stands; null while fully collapsed.
+  var lastPainted = null;
+  // Session id → { el, key } for DOM-stable rows (CSS pulse animations must
+  // not restart on every 30s age push).
+  var rowCache = Object.create(null);
+
+  function setBodyState(next) {
+    state = next;
+    bodyEl.setAttribute("data-island", next === "open" || next === "opening" ? "open" : "closed");
+  }
+
+  function lerpRect(a, b, t) {
+    return {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      w: a.w + (b.w - a.w) * t,
+      h: a.h + (b.h - a.h) * t,
+      r: a.r + (b.r - a.r) * t,
+    };
+  }
+
+  function applyRect(rect) {
+    if (window.OpenIslandShapes) {
+      pathEl.setAttribute("d", window.OpenIslandShapes.islandPath(rect.x, rect.w, rect.h, rect.r));
+    }
+    panelSurfaceEl.style.height = rect.h + "px";
+  }
+
+  function currentRect() {
+    // The last painted rect is exactly where the animation stands.
+    return lastPainted ? lastPainted : (state === "closed" ? CLOSED : toRect);
+  }
+
+  function cancelAnimator() {
+    if (animator) {
+      animator.cancel();
+      animator = null;
+    }
+  }
+
+  function animateRect(target, driverFactory, onDone) {
+    cancelAnimator();
+    fromRect = currentRect();
+    toRect = target;
+    animator = driverFactory(function (progress) {
+      lastPainted = lerpRect(fromRect, toRect, progress);
+      applyRect(lastPainted);
+    }, function () {
+      animator = null;
+      lastPainted = toRect;
+      applyRect(toRect);
+      if (onDone) onDone();
+    });
+  }
+
+  // --------------------------------------------------------------------
+  // Tauri plumbing
+  // --------------------------------------------------------------------
+
+  function invoke(name, args) {
+    var tauri = window.__TAURI__;
+    if (tauri && tauri.core && typeof tauri.core.invoke === "function") {
+      tauri.core.invoke(name, args).catch(function () { /* best-effort */ });
+    }
+  }
+
+  function probe(summary) {
+    invoke("ui_probe", { summary: summary });
+  }
+
+  function pushBounds(expanded, rect) {
+    invoke("set_island_bounds", {
+      expanded: expanded,
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.round(rect.w),
+      height: Math.round(rect.h),
+    });
+  }
+
+  // --------------------------------------------------------------------
+  // Expanded content — sections + rows (IslandPanelView.swift:556–864)
+  // --------------------------------------------------------------------
+
+  function ageSeconds(session, serverNowMs) {
+    return Math.max(0, Math.floor((serverNowMs - session.updatedAtMs) / 1000));
+  }
+
+  function ageBadge(ageSec) {
+    if (ageSec < 60) return "<1m";
+    if (ageSec < 3600) return Math.max(1, Math.floor(ageSec / 60)) + "m";
+    if (ageSec < 86400) return Math.max(1, Math.floor(ageSec / 3600)) + "h";
+    return Math.max(1, Math.floor(ageSec / 86400)) + "d";
+  }
+
+  function isAttention(session) {
+    return session.phase === "waitingForApproval" || session.phase === "waitingForAnswer";
+  }
+
+  // AgentSession.islandPresence + Status.tint(for:phase, presence:).
+  function presenceOf(session, ageSec) {
+    if (session.phase === "running") return "running";
+    if (isAttention(session)) return "active";
+    return ageSec <= ACTIVITY_THRESHOLD_S ? "active" : "inactive";
+  }
+
+  function statusTint(session, presence) {
+    if (session.phase === "waitingForApproval") return TINT.approval;
+    if (session.phase === "waitingForAnswer") return TINT.answer;
+    if (session.phase === "running") return TINT.running;
+    if (presence === "inactive") return TINT.inactive;
+    return TINT.completed;
+  }
+
+  // IslandSessionRow.agentBadgeTitle: claude keeps its name, everything else
+  // falls back to the lowercase short name.
+  function badgeTitle(session) {
+    if (session.tool === "claudeCode") return "claude";
+    return String(session.tool || "agent").toLowerCase();
+  }
+
+  // AppModel.stateGroupedSections — order matters, empty sections dropped.
+  function buildSections(sessions, serverNowMs) {
+    var withAge = sessions.map(function (session) {
+      var ageSec = ageSeconds(session, serverNowMs);
+      return { session: session, ageSec: ageSec, presence: presenceOf(session, ageSec) };
+    });
+    function pick(pred) {
+      return withAge.filter(pred);
+    }
+    var sections = [
+      { id: "approval", title: "Needs approval", tint: TINT.approval, tintedLabel: true,
+        items: pick(function (e) { return e.session.phase === "waitingForApproval"; }) },
+      { id: "answer", title: "Needs answer", tint: TINT.answer, tintedLabel: true,
+        items: pick(function (e) { return e.session.phase === "waitingForAnswer"; }) },
+      { id: "running", title: "In progress", tint: TINT.running, tintedLabel: false,
+        items: pick(function (e) { return e.session.phase === "running"; }) },
+      { id: "done", title: "Just done", tint: TINT.completed, tintedLabel: false,
+        items: pick(function (e) {
+          return e.session.phase === "completed" && e.ageSec < STALE_COMPLETED_S;
+        }) },
+      { id: "idle", title: "Idle", tint: TINT.idleSection, tintedLabel: false,
+        items: pick(function (e) {
+          return e.session.phase === "completed" && e.ageSec >= STALE_COMPLETED_S;
+        }) },
+    ].filter(function (section) { return section.items.length > 0; });
+    return sections;
+  }
+
+  // SessionOverviewItems: total + waiting + running + done + idle, only
+  // non-zero kept (total always kept when any session exists).
+  function buildOverview(sections) {
+    var count = function (id) {
+      var section = sections.find(function (s) { return s.id === id; });
+      return section ? section.items.length : 0;
+    };
+    var total = sections.reduce(function (sum, s) { return sum + s.items.length; }, 0);
+    var items = [{ id: "total", title: "total", compact: String(total), count: total, tint: null }];
+    [
+      { id: "waiting", title: "waiting", compact: "wait", tint: "#e7a762" },
+      { id: "running", title: "running", compact: "run", tint: TINT.running },
+      { id: "done", title: "done", compact: "done", tint: TINT.completed },
+      { id: "idle", title: "idle", compact: "idle", tint: TINT.idleSection },
+    ].forEach(function (spec) {
+      var n = count(spec.id);
+      if (n > 0) items.push({ id: spec.id, title: spec.title, compact: spec.compact, count: n, tint: spec.tint });
+    });
+    return items;
+  }
+
+  function el(tag, className) {
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    return node;
+  }
+
+  function makeRow(entry) {
+    var session = entry.session;
+    var tint = statusTint(session, entry.presence);
+
+    var row = el("div", "row presence-" + entry.presence + " phase-" + session.phase);
+    row.setAttribute("data-id", session.id);
+
+    var indicator = el("span", "row-indicator");
+    var dot = el("span", "dot" + (entry.presence === "running" || isAttention(session) ? " pulse" : ""));
+    dot.style.background = tint;
+    dot.style.setProperty("--dot-tint", tint);
+    indicator.appendChild(dot);
+    row.appendChild(indicator);
+
+    var main = el("div", "row-main");
+    var title = el("div", "row-title");
+    main.appendChild(title);
+    var summary = el("div", "row-summary");
+    main.appendChild(summary);
+    row.appendChild(main);
+
+    var side = el("div", "row-side");
+    var badge = el("span", "agent-badge");
+    badge.textContent = badgeTitle(session);
+    badge.style.color = session.brandColor;
+    badge.style.background = hexWithAlpha(session.brandColor, 0.13);
+    badge.style.borderColor = hexWithAlpha(session.brandColor, 0.24);
+    side.appendChild(badge);
+    var age = el("span", "age");
+    side.appendChild(age);
+    row.appendChild(side);
+
+    updateRow(row, entry);
+    return row;
+  }
+
+  function updateRow(row, entry) {
+    var session = entry.session;
+    var stale = session.phase === "completed" && entry.ageSec >= STALE_COMPLETED_S;
+    row.classList.toggle("stale", stale);
+    row.classList.toggle("presence-inactive", entry.presence === "inactive");
+
+    row.querySelector(".row-title").textContent = session.title || session.agent;
+    var summary = row.querySelector(".row-summary");
+    var summaryText = session.summary || "";
+    summary.textContent = summaryText;
+    summary.style.display = summaryText ? "" : "none";
+
+    var age = row.querySelector(".age");
+    age.textContent = ageBadge(entry.ageSec);
+    age.style.color = entry.presence === "inactive" ? "rgba(241,234,217,0.32)" : "rgba(241,234,217,0.45)";
+  }
+
+  function hexWithAlpha(hex, alpha) {
+    var m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return hex;
+    var n = parseInt(m[1], 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")";
+  }
+
+  function makeSectionHeader(section) {
+    var header = el("div", "section-header");
+    var dot = el("span", "section-dot");
+    dot.style.background = section.tint;
+    header.appendChild(dot);
+    var title = el("span", "section-title");
+    title.textContent = section.title.toUpperCase();
+    if (section.tintedLabel) {
+      title.classList.add("tinted");
+      title.style.color = hexWithAlpha(section.tint, 0.86);
+    }
+    header.appendChild(title);
+    var count = el("span", "section-count");
+    count.textContent = String(section.items.length);
+    header.appendChild(count);
+    return header;
+  }
+
+  // Reconciles sections/rows into #sections, reusing row DOM by session id
+  // so CSS pulse animations survive the 30s age pushes.
+  function renderSections(sections) {
+    var seen = Object.create(null);
+    sectionsEl.textContent = "";
+    sections.forEach(function (section) {
+      sectionsEl.appendChild(makeSectionHeader(section));
+      section.items.forEach(function (entry) {
+        var id = entry.session.id;
+        seen[id] = true;
+        var cached = rowCache[id];
+        var row;
+        if (cached && cached.el && cached.key === entry.session.phase + ":" + entry.presence) {
+          row = cached.el;
+          updateRow(row, entry);
+        } else {
+          row = makeRow(entry);
+        }
+        rowCache[id] = { el: row, key: entry.session.phase + ":" + entry.presence };
+        sectionsEl.appendChild(row);
+      });
+    });
+    Object.keys(rowCache).forEach(function (id) {
+      if (!seen[id]) delete rowCache[id];
+    });
+    emptyEl.style.display = sections.length === 0 ? "" : "none";
+  }
+
+  function renderOverview(sections) {
+    var items = buildOverview(sections);
+    overviewEl.textContent = "";
+    items.forEach(function (item) {
+      var metric = el("span", "metric");
+      if (item.tint) {
+        var dot = el("span", "metric-dot");
+        dot.style.background = item.tint;
+        metric.appendChild(dot);
+      }
+      var text = el("span", "metric-text");
+      text.textContent = item.id === "total"
+        ? item.count + " " + item.title
+        : item.count + " " + item.title;
+      if (!item.tint) text.classList.add("dim");
+      metric.appendChild(text);
+      // renderOverviewText()'s contract: count + full title + compact title
+      // (ViewThatFits swaps between the last two).
+      metric.setAttribute("data-count", String(item.count));
+      metric.setAttribute("data-title", item.title);
+      metric.setAttribute("data-compact", item.compact);
+      overviewEl.appendChild(metric);
+    });
+    // ViewThatFits port: fall back to compact titles when the full row would
+    // clip (one forced reflow, cheap at this size).
+    var available = panelEl.clientWidth - 90; // header title + paddings
+    if (overviewEl.scrollWidth > available && available > 0) {
+      overviewEl.setAttribute("data-compact", "true");
+    } else {
+      overviewEl.removeAttribute("data-compact");
+    }
+    renderOverviewText();
+  }
+
+  function renderOverviewText() {
+    var compact = overviewEl.getAttribute("data-compact") === "true";
+    overviewEl.querySelectorAll(".metric").forEach(function (metric) {
+      var count = metric.getAttribute("data-count");
+      var full = metric.getAttribute("data-compact"); // compact title text
+      var title = metric.getAttribute("data-title");
+      var textNode = metric.querySelector(".metric-text");
+      if (!textNode) return;
+      textNode.textContent = compact ? count + " " + full : count + " " + title;
+    });
+  }
+
+  // Measures the natural content height and derives the target island rect.
+  function measureOpenRect() {
+    var listHeight = sectionsEl.offsetHeight + (emptyEl.style.display === "none" ? 0 : emptyEl.offsetHeight);
+    var visible = Math.min(listHeight, LIST_CAP);
+    var panelH = HEADER_H + visible + FOOTER_H;
+    var rect = {
+      x: OPEN_BASE.x,
+      y: OPEN_BASE.y,
+      w: OPEN_BASE.w,
+      h: Math.min(panelH + V_PADDING * 2, SURFACE_H),
+      r: OPEN_BASE.r,
+    };
+    return rect;
+  }
+
+  function renderPanel(snapshot) {
+    var sections = buildSections(snapshot.listSessions || [], snapshot.serverNowMs);
+    renderSections(sections);
+    renderOverview(sections);
+    return sections;
+  }
+
+  // --------------------------------------------------------------------
+  // Expand / collapse (ADR-7 morph)
+  // --------------------------------------------------------------------
+
+  function expand(reason) {
+    if (state === "open" || state === "opening") return;
+    if (unmountTimer) { clearTimeout(unmountTimer); unmountTimer = null; }
+
+    // Content must exist before measuring; empty list renders the hint.
+    renderPanel(lastSnapshot || { listSessions: [], serverNowMs: Date.now() });
+
+    setBodyState("opening");
+    panelSurfaceEl.style.display = "";
+    var target = measureOpenRect();
+
+    animateRect(target, function (onUpdate, onSettle) {
+      var spring = new window.OpenIslandSpring.Spring({
+        response: EXPAND_RESPONSE,
+        dampingFraction: EXPAND_DAMPING,
+        initial: 0,
+        onUpdate: onUpdate,
+        onSettle: onSettle,
+      });
+      spring.setTarget(1);
+      return { cancel: function () { spring.stop(); } };
+    }, function () {
+      setBodyState("open");
+      pushBounds(true, toRect);
+      var counts = panelCountsLine();
+      probe("panel open reason=" + reason + " rect=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) + counts);
+    });
+
+    pushBounds(true, target);
+    pillEl.classList.add("hidden");
+    unmountTimer = setTimeout(function () {
+      pillEl.style.display = "none";
+      unmountTimer = null;
+    }, UNMOUNT_DELAY_MS);
+  }
+
+  function collapse(reason) {
+    if (state === "closed" || state === "closing") return;
+    if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
+    if (unmountTimer) { clearTimeout(unmountTimer); unmountTimer = null; }
+
+    setBodyState("closing");
+    pillEl.style.display = "";
+
+    animateRect(CLOSED, function (onUpdate, onSettle) {
+      var curve = new window.OpenIslandSpring.TimingCurve({
+        x1: 0.4, y1: 0, x2: 0.2, y2: 1,
+        duration: COLLAPSE_DURATION,
+        onUpdate: onUpdate,
+        onSettle: onSettle,
+      });
+      curve.start();
+      return { cancel: function () { curve.stop(); } };
+    }, function () {
+      setBodyState("closed");
+      panelSurfaceEl.style.display = "none";
+      lastPainted = null;
+      fromRect = toRect = CLOSED;
+      applyRect(CLOSED);
+      probe("panel closed reason=" + reason);
+    });
+
+    pushBounds(false, CLOSED);
+    pillEl.classList.remove("hidden");
+    unmountTimer = setTimeout(function () {
+      panelSurfaceEl.style.display = "none";
+      unmountTimer = null;
+    }, UNMOUNT_DELAY_MS);
+  }
+
+  function panelCountsLine() {
+    var byPhase = {};
+    (lastSnapshot && lastSnapshot.listSessions || []).forEach(function (s) {
+      byPhase[s.phase] = (byPhase[s.phase] || 0) + 1;
+    });
+    var parts = Object.keys(byPhase).sort().map(function (p) { return p + ":" + byPhase[p]; });
+    return " sections=[" + parts.join(",") + "] list=" + (lastSnapshot ? (lastSnapshot.listSessions || []).length : 0);
+  }
+
+  // Retargets the open-shape height (auto-height) without replaying the
+  // full pill↔island morph.
+  function retargetOpen(newRect) {
+    if (state !== "open" && state !== "opening") return;
+    if (Math.abs(newRect.h - toRect.h) < 1 && newRect.w === toRect.w) return;
+    pushBounds(true, newRect);
+    animateRect(newRect, function (onUpdate, onSettle) {
+      var spring = new window.OpenIslandSpring.Spring({
+        response: EXPAND_RESPONSE,
+        dampingFraction: EXPAND_DAMPING,
+        initial: 0,
+        onUpdate: onUpdate,
+        onSettle: onSettle,
+      });
+      spring.setTarget(1);
+      return { cancel: function () { spring.stop(); } };
+    }, null);
+  }
+
+  // --------------------------------------------------------------------
+  // Snapshot entry point (called by pill.js's listener)
+  // --------------------------------------------------------------------
+
+  function renderSnapshot(snapshot) {
+    lastSnapshot = snapshot;
+    if (!snapshot) return;
+    if (state === "open" || state === "opening") {
+      renderPanel(snapshot);
+      retargetOpen(measureOpenRect());
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Dismiss entries (ADR-8)
+  // --------------------------------------------------------------------
+
+  function setupDismiss() {
+    // 1. Esc — works while the island holds OnDemand keyboard.
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") collapse("esc");
+    });
+
+    // 2. Pointer leaving the island surface (150ms grace; re-enter cancels).
+    document.body.addEventListener("pointerleave", function () {
+      if (state !== "open" && state !== "opening") return;
+      if (pointerTimer) clearTimeout(pointerTimer);
+      pointerTimer = setTimeout(function () {
+        pointerTimer = null;
+        collapse("pointer-leave");
+      }, POINTER_GRACE_MS);
+    });
+    document.body.addEventListener("pointerenter", function () {
+      if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
+    });
+
+    // 3. Click outside = keyboard loss while expanded (island-blur from the
+    //    GTK is-active hook).
+    var tauri = window.__TAURI__;
+    if (tauri && tauri.event && typeof tauri.event.listen === "function") {
+      tauri.event.listen("island-blur", function () {
+        if (state === "open" || state === "opening") collapse("click-outside");
+      });
+    }
+  }
+
+  // --------------------------------------------------------------------
+  // Init
+  // --------------------------------------------------------------------
+
+  function init() {
+    if (!window.OpenIslandShapes || !window.OpenIslandSpring) {
+      // Scripts load in order; this cannot happen, but fail safe to a
+      // visible pill rather than a blank surface.
+      if (pathEl && window.OpenIslandShapes) applyRect(CLOSED);
+      return;
+    }
+    applyRect(CLOSED);
+    panelSurfaceEl.style.display = "none";
+    setBodyState("closed");
+    setupDismiss();
+
+    // Demo hook for plain-browser checks (?demo=1&open=1).
+    if (window.location.search.indexOf("open=1") !== -1) {
+      setTimeout(function () { expand("demo"); }, 300);
+    }
+  }
+
+  window.OpenIslandIsland = {
+    expand: expand,
+    collapse: collapse,
+    renderSnapshot: renderSnapshot,
+    state: function () { return state; },
+  };
+
+  init();
+})();
