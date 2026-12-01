@@ -27,6 +27,7 @@ use crate::snapshot::{
 };
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
 use oi_core::events::{SessionPhase, Timestamp};
+use oi_core::liveness::{live_session_ids, parent_pid, scan_processes};
 use oi_core::transport::{
     BoundedWrite, BridgeCodec, BridgeCommand, BridgeEnvelope, BridgeHello, BridgeListener,
     write_all_fd_bounded,
@@ -44,6 +45,7 @@ pub const SNAPSHOT_EVENT: &str = "session-snapshot";
 
 /// Age-refresh cadence; mirrors the reference's 30 s TimelineView.
 const AGE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const LIVENESS_INTERVAL: Duration = Duration::from_secs(2);
 
 type ClientStream = UnixStream;
 
@@ -54,6 +56,7 @@ pub struct BridgeHost {
     core: Mutex<BridgeCore>,
     tickets: Mutex<GridTickets>,
     clients: Mutex<HashMap<u64, Arc<Mutex<ClientStream>>>>,
+    session_pids: Mutex<HashMap<String, i32>>,
     lock_state: SessionLockState,
 }
 
@@ -123,6 +126,7 @@ pub fn start(
         core: Mutex::new(BridgeCore::new()),
         tickets: Mutex::new(GridTickets::default()),
         clients: Mutex::new(HashMap::new()),
+        session_pids: Mutex::new(HashMap::new()),
         lock_state,
     });
     // Managed handle: the S4 approval buttons inject resolvePermission
@@ -133,6 +137,36 @@ pub fn start(
 
     // Initial push: the (empty) snapshot tells the webview the store is live.
     push_snapshot(&app, &host);
+
+    let liveness_app = app.clone();
+    let liveness_host = Arc::clone(&host);
+    let _liveness = std::thread::Builder::new()
+        .name("oi-process-liveness".into())
+        .spawn(move || loop {
+            std::thread::sleep(LIVENESS_INTERVAL);
+            let Ok(processes) = scan_processes() else {
+                continue;
+            };
+            let (changed, alive_count, removed) = {
+                let mut core = liveness_host.core.lock().expect("bridge core mutex poisoned");
+                let session_pids = liveness_host
+                    .session_pids
+                    .lock()
+                    .expect("session pids mutex poisoned")
+                    .clone();
+                let alive = live_session_ids(&core.state, &processes, &session_pids);
+                let alive_count = alive.len();
+                let changed = core.state.mark_process_liveness(&alive);
+                let removed = core.state.remove_invisible_sessions();
+                (changed, alive_count, removed)
+            };
+            if !changed.is_empty() || removed {
+                let mut ids: Vec<String> = changed.into_iter().collect();
+                ids.sort();
+                eprintln!("[open-island] liveness changed={ids:?} alive={alive_count}");
+                push_snapshot(&liveness_app, &liveness_host);
+            }
+        });
 
     // Accept loop — a tokio blocking task on the app's bundled runtime.
     let loop_host = Arc::clone(&host);
@@ -150,6 +184,7 @@ pub fn start(
                 eprintln!("[open-island] client set_nonblocking failed: {error}");
             }
             let client_id = next_client_id();
+            let agent_pid = peer_pid(&stream).and_then(parent_pid);
             let client_stream = Arc::new(Mutex::new(stream));
             loop_host.register_client(client_id.0, Arc::clone(&client_stream));
 
@@ -175,7 +210,7 @@ pub fn start(
             let app = task_app.clone();
             if let Err(error) = std::thread::Builder::new()
                 .name("oi-bridge-client".into())
-                .spawn(move || serve_client(app, host, client_id, client_stream))
+                .spawn(move || serve_client(app, host, client_id, client_stream, agent_pid))
             {
                 eprintln!("[open-island] client thread spawn failed: {error}");
                 loop_host.remove_client(client_id.0);
@@ -200,6 +235,21 @@ pub fn start(
             std::thread::sleep(AGE_REFRESH_INTERVAL);
             push_snapshot(&app, &ticker_host);
         });
+}
+
+fn peer_pid(stream: &UnixStream) -> Option<i32> {
+    let mut credential = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut credential as *mut libc::ucred as *mut libc::c_void,
+            &mut length,
+        )
+    };
+    (result == 0).then_some(credential.pid)
 }
 
 fn next_client_id() -> ClientId {
@@ -267,6 +317,7 @@ fn serve_client(
     host: Arc<BridgeHost>,
     client_id: ClientId,
     stream: Arc<Mutex<ClientStream>>,
+    agent_pid: Option<i32>,
 ) {
     let mut buffer: Vec<u8> = Vec::new();
     let mut scan_cursor = 0usize;
@@ -336,6 +387,16 @@ fn serve_client(
                     completion_notices(&core.state, &actions.broadcast, &completed_before);
                 (actions, notices)
             };
+            if let Some(agent_pid) = agent_pid {
+                let mut pids = host.session_pids.lock().expect("session pids mutex poisoned");
+                for event in &actions.broadcast {
+                    let session_id = event.session_id();
+                    if pids.get(session_id) != Some(&agent_pid) {
+                        eprintln!("[open-island] liveness attach session={session_id} pid={agent_pid}");
+                    }
+                    pids.insert(session_id.to_string(), agent_pid);
+                }
+            }
             handled_any = true;
             notices.extend(command_notices);
             dispatch_actions(&host, &actions);

@@ -219,6 +219,7 @@ impl BridgeCore {
     /// event for broadcast (`localState.apply(event); broadcast([.event(event)])`).
     fn emit(&mut self, event: AgentEvent) {
         self.state.apply(&event);
+        self.state.mark_single_session_alive(event.session_id());
         self.step_broadcast.push(event);
     }
 

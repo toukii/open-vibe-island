@@ -11,7 +11,7 @@ use crate::events::{
     natural_cmp, AgentEvent, AgentSession, AgentTool, PermissionResolution, QuestionPromptResponse,
     SessionPhase, SessionAttachmentState, Timestamp,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionState {
@@ -78,6 +78,69 @@ impl SessionState {
 
     pub fn all_sessions(&self) -> impl Iterator<Item = &AgentSession> {
         self.sessions_by_id.values()
+    }
+
+    pub fn mark_single_session_alive(&mut self, session_id: &str) {
+        let Some(session) = self.sessions_by_id.get_mut(session_id) else {
+            return;
+        };
+        session.is_process_alive = true;
+        session.process_not_seen_count = 0;
+    }
+
+    /// Two consecutive misses end hook sessions or mark discovered sessions dead.
+    pub fn mark_process_liveness(&mut self, alive_session_ids: &HashSet<String>) -> HashSet<String> {
+        let mut changed = HashSet::new();
+        for (id, session) in &mut self.sessions_by_id {
+            if session.is_remote {
+                continue;
+            }
+            if session.is_codex_app_session {
+                let alive = alive_session_ids.contains(id);
+                if session.is_process_alive != alive {
+                    session.is_process_alive = alive;
+                    changed.insert(id.clone());
+                }
+                continue;
+            }
+            if session.is_hook_managed {
+                if session.is_session_ended
+                    || matches!(session.tool, AgentTool::Pi | AgentTool::OhMyPi)
+                {
+                    continue;
+                }
+                if alive_session_ids.contains(id) {
+                    session.process_not_seen_count = 0;
+                } else {
+                    session.process_not_seen_count += 1;
+                    if session.process_not_seen_count >= 2 {
+                        session.is_session_ended = true;
+                        session.phase = SessionPhase::Completed;
+                        changed.insert(id.clone());
+                    }
+                }
+                continue;
+            }
+
+            let was_alive = session.is_process_alive;
+            if alive_session_ids.contains(id) {
+                session.is_process_alive = true;
+                session.process_not_seen_count = 0;
+            } else {
+                session.process_not_seen_count += 1;
+                session.is_process_alive = session.process_not_seen_count < 2;
+            }
+            if was_alive != session.is_process_alive {
+                changed.insert(id.clone());
+            }
+        }
+        changed
+    }
+
+    pub fn remove_invisible_sessions(&mut self) -> bool {
+        let before = self.sessions_by_id.len();
+        self.sessions_by_id.retain(|_, session| session.is_visible_in_island());
+        before != self.sessions_by_id.len()
     }
 
     /// The single mutation entry point (`SessionState.apply`).
@@ -636,6 +699,36 @@ mod tests {
         let session = state.session("claude-turn").unwrap();
         assert!(session.is_session_ended);
         assert!(!session.is_visible_in_island());
+    }
+
+    #[test]
+    fn process_liveness_requires_two_consecutive_misses() {
+        let mut state = SessionState::new();
+        state.apply(&started("claude-liveness", 4_000));
+        let alive = HashSet::new();
+        assert!(state.mark_process_liveness(&alive).is_empty());
+        let session = state.session("claude-liveness").unwrap();
+        assert_eq!(session.process_not_seen_count, 1);
+        assert!(session.is_visible_in_island());
+
+        assert!(state.mark_process_liveness(&alive).contains("claude-liveness"));
+        let session = state.session("claude-liveness").unwrap();
+        assert_eq!(session.process_not_seen_count, 2);
+        assert!(session.is_session_ended);
+        assert!(!session.is_visible_in_island());
+        assert!(state.remove_invisible_sessions());
+        assert!(state.session("claude-liveness").is_none());
+    }
+
+    #[test]
+    fn hook_event_revives_a_session_after_the_first_miss() {
+        let mut state = SessionState::new();
+        state.apply(&started("claude-liveness", 4_000));
+        state.mark_process_liveness(&HashSet::new());
+        state.mark_single_session_alive("claude-liveness");
+        state.mark_process_liveness(&HashSet::new());
+        assert_eq!(state.session("claude-liveness").unwrap().process_not_seen_count, 1);
+        assert!(!state.session("claude-liveness").unwrap().is_session_ended);
     }
 
     fn rebuild_started(session: &AgentSession) -> SessionStarted {

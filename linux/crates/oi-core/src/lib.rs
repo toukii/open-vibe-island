@@ -22,6 +22,7 @@
 
 pub mod bridge;
 pub mod events;
+pub mod liveness;
 pub mod payloads;
 pub mod session;
 pub mod transport;
