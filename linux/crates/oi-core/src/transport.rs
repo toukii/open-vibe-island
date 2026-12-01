@@ -556,6 +556,72 @@ pub fn write_all_fd(fd: i32, mut data: &[u8]) -> Result<(), TransportError> {
     Ok(())
 }
 
+/// Outcome of a deadline-bounded client write (see `write_all_fd_bounded`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedWrite {
+    Written,
+    /// The peer stopped draining its buffer — the write never completed
+    /// within the deadline. The caller must treat the client as wedged and
+    /// drop it (with the disconnect cleanup), never retry forever.
+    TimedOut,
+    /// The socket failed (EPIPE / ECONNRESET / …) — the peer is gone.
+    Failed,
+}
+
+/// `write_all_fd` with a hard deadline, for SERVER-side writes to client
+/// streams. A unix-socket `send` blocks forever once the peer stops reading
+/// a full buffer (dead hook CLI, wedged observer), and `write_all_fd`'s
+/// WouldBlock retry loop would then hang the calling thread indefinitely.
+/// Every `poll(POLLOUT)` round waits at most the remaining budget; on
+/// expiry the caller learns `TimedOut` instead of blocking the daemon.
+///
+/// This is the Sprint 4 E2E finding: the daemon used to write client
+/// responses/broadcasts while holding the shared client map, so one dead
+/// peer wedged directive delivery for every other client and stalled the
+/// accept loop behind it.
+pub fn write_all_fd_bounded(fd: i32, mut data: &[u8], timeout: Duration) -> BoundedWrite {
+    let deadline = std::time::Instant::now() + timeout;
+    while !data.is_empty() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return BoundedWrite::TimedOut;
+        }
+        let mut poll_fd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // poll's timeout is i32 milliseconds; cap like the deadline math above.
+        let wait_ms = remaining.as_millis().min(i32::MAX as u128) as i32;
+        let ready = unsafe { libc::poll(&mut poll_fd, 1, wait_ms) };
+        if ready < 0 {
+            let errno = std::io::Error::last_os_error();
+            if errno.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return BoundedWrite::Failed;
+        }
+        if ready == 0 {
+            return BoundedWrite::TimedOut;
+        }
+        let written = unsafe {
+            libc::send(fd, data.as_ptr().cast(), data.len(), libc::MSG_NOSIGNAL)
+        };
+        if written > 0 {
+            data = &data[written as usize..];
+            continue;
+        }
+        if written < 0 {
+            let errno = std::io::Error::last_os_error();
+            match errno.raw_os_error() {
+                Some(libc::EINTR) | Some(libc::EAGAIN) | Some(libc::EWOULDBLOCK) => continue,
+                _ => return BoundedWrite::Failed,
+            }
+        }
+    }
+    BoundedWrite::Written
+}
+
 /// Runs a command and returns its trimmed stdout (`commandOutput`); `None` on
 /// any failure. Used by runtime-context probing (tty discovery).
 pub fn command_output(executable: &str, arguments: &[&str]) -> Option<String> {
@@ -833,6 +899,68 @@ pub fn write_fd_ignoring_errors(fd: i32, data: &[u8]) {
 mod tests {
     use super::*;
     use crate::events::{AgentTool, SessionOrigin, SessionPhase, SessionStarted, Timestamp};
+
+    /// A healthy peer receives the whole payload; the write completes well
+    /// inside the deadline. Guards the poll(2)+send loop's happy path.
+    #[test]
+    fn bounded_write_completes_against_healthy_peer() {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) }, 0);
+        let (a, b) = (fds[0], fds[1]);
+        let payload: Vec<u8> = (0..64 * 1024).map(|i| (i % 251) as u8).collect();
+        let outcome = write_all_fd_bounded(a, &payload, Duration::from_secs(5));
+        assert!(matches!(outcome, BoundedWrite::Written));
+        let mut received = vec![0u8; payload.len()];
+        use std::io::Read as _;
+        use std::os::unix::io::FromRawFd as _;
+        let mut peer = unsafe { std::mem::ManuallyDrop::new(std::fs::File::from_raw_fd(b)) };
+        peer.read_exact(&mut received).expect("peer reads payload");
+        assert_eq!(received, payload);
+        unsafe {
+            libc::close(a);
+            libc::close(b);
+        }
+    }
+
+    /// A peer that never reads and a full receive buffer must produce
+    /// TimedOut within the deadline instead of blocking forever — this is
+    /// the anti-wedge guarantee behind CLIENT_WRITE_TIMEOUT (Sprint 4:
+    /// one dead client must not freeze dispatch for everyone else).
+    #[test]
+    fn bounded_write_times_out_when_peer_never_reads() {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) }, 0);
+        let (a, b) = (fds[0], fds[1]);
+        // Tiny receive buffer so the pair fills quickly.
+        unsafe {
+            let buf: libc::c_int = 4096;
+            libc::setsockopt(b, libc::SOL_SOCKET, libc::SO_RCVBUF,
+                             &buf as *const libc::c_int as *const libc::c_void,
+                             std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+            let flags = libc::fcntl(a, libc::F_GETFL, 0);
+            libc::fcntl(a, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        // Saturate the pipe first so the bounded write below has nowhere to go.
+        let chunk = vec![0xABu8; 4096];
+        for _ in 0..64 {
+            let n = unsafe { libc::send(a, chunk.as_ptr().cast(), chunk.len(), libc::MSG_NOSIGNAL) };
+            if n < 0 {
+                let err = std::io::Error::last_os_error();
+                assert!(matches!(err.raw_os_error(), Some(libc::EAGAIN)), "unexpected errno {err}");
+                break;
+            }
+        }
+        let started = std::time::Instant::now();
+        let outcome = write_all_fd_bounded(a, &vec![0xCDu8; 1024 * 1024], Duration::from_millis(500));
+        let elapsed = started.elapsed();
+        assert!(matches!(outcome, BoundedWrite::TimedOut), "expected TimedOut, got {outcome:?}");
+        assert!(elapsed >= Duration::from_millis(400), "returned too early: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "deadline not respected: {elapsed:?}");
+        unsafe {
+            libc::close(a);
+            libc::close(b);
+        }
+    }
 
     #[test]
     fn envelope_round_trips_through_line_codec() {

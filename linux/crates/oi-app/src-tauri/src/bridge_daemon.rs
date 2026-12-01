@@ -25,7 +25,8 @@ use crate::snapshot::{build_snapshot, GridTickets, SessionDirectory};
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
 use oi_core::events::Timestamp;
 use oi_core::transport::{
-    BridgeCodec, BridgeCommand, BridgeEnvelope, BridgeHello, BridgeListener, write_all_fd,
+    BoundedWrite, BridgeCodec, BridgeCommand, BridgeEnvelope, BridgeHello, BridgeListener,
+    write_all_fd_bounded,
 };
 use std::collections::HashMap;
 use std::io::Read;
@@ -138,12 +139,20 @@ pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
 
             // BridgeServer.configureClient: hello is the first envelope on
             // every accepted connection. A failed hello write drops into the
-            // per-client loop, which cleans the client up on EOF.
+            // per-client loop, which cleans the client up on EOF. Bounded
+            // like every server-side write — a wedged peer must not hold up
+            // the accept loop (same Sprint 4 finding as dispatch_actions).
             if let Ok(hello) =
                 BridgeCodec::encode_line(&BridgeEnvelope::Hello(BridgeHello::default()))
             {
                 let guard = client_stream.lock().expect("client mutex poisoned");
-                let _ = write_all_fd(guard.as_raw_fd(), &hello);
+                if write_all_fd_bounded(guard.as_raw_fd(), &hello, CLIENT_WRITE_TIMEOUT)
+                    != BoundedWrite::Written
+                {
+                    let mut core = loop_host.core.lock().expect("bridge core mutex poisoned");
+                    core.handle_disconnect(client_id);
+                    loop_host.remove_client(client_id.0);
+                }
             }
 
             let host = Arc::clone(&loop_host);
@@ -268,10 +277,42 @@ fn serve_client(
     host.remove_client(client_id.0);
 }
 
+/// Per-envelope write budget before a client is declared wedged and dropped
+/// (with the disconnect cleanup that releases its pending approvals).
+/// Generous for a healthy peer — a compliant unix-stream write completes in
+/// microseconds — and decisive for a dead one: `send(2)` on a full buffer
+/// whose peer never reads blocks forever, which is exactly what one dead
+/// hook CLI did to the pre-fix daemon (Sprint 4 E2E finding: the write held
+/// the client map, wedged directive delivery for every other client and
+/// stalled the accept loop behind it — backlog pile-up, silent approvals).
+const CLIENT_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Writes responses to their addressed clients and event broadcasts to every
 /// connected client. Addressed clients that already disconnected are skipped
 /// (their pending state was released by `handle_disconnect`).
+///
+/// Lock discipline (the Sprint 4 wedge fix): the client map is SNAPSHOT under
+/// the lock and released before any socket write. Each client's own stream
+/// mutex guards only its own bounded write, so one wedged peer can never
+/// block another client's directive delivery or the accept loop (which takes
+/// the map lock in `register_client`). A write that times out or fails drops
+/// the client with the same cleanup a real disconnect gets — pending
+/// approvals release, the UI card falls (timeout state machine), and a later
+/// resolve takes the "no longer active" no-op path.
 fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
+    let snapshot: Vec<(u64, Arc<Mutex<ClientStream>>)> = {
+        let clients = host.clients.lock().expect("clients mutex poisoned");
+        clients
+            .iter()
+            .map(|(id, stream)| (*id, Arc::clone(stream)))
+            .collect()
+    };
+    if snapshot.is_empty() {
+        return;
+    }
+
+    let mut wedged: Vec<u64> = Vec::new();
+
     if !actions.broadcast.is_empty() {
         let mut event_envelopes = Vec::new();
         for event in &actions.broadcast {
@@ -281,25 +322,55 @@ fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
                 event_envelopes.push(envelope);
             }
         }
-        let clients = host.clients.lock().expect("clients mutex poisoned");
-        for client in clients.values() {
+        for (id, client) in &snapshot {
             let guard = client.lock().expect("client mutex poisoned");
+            let mut delivered = true;
             for envelope in &event_envelopes {
-                // Fire-and-forget: a dead client's stream error is its read
-                // loop's EOF/cleanup problem, not ours.
-                let _ = write_all_fd(guard.as_raw_fd(), envelope);
+                // Fire-and-forget: a dead client's stream write marks it
+                // wedged below instead of surfacing here.
+                if write_all_fd_bounded(guard.as_raw_fd(), envelope, CLIENT_WRITE_TIMEOUT)
+                    != BoundedWrite::Written
+                {
+                    delivered = false;
+                    break;
+                }
+            }
+            if !delivered {
+                wedged.push(*id);
             }
         }
     }
 
     for (client_id, response) in &actions.responses {
-        let Some(client) = host.client_stream(client_id.0) else {
+        let Some(client) = snapshot
+            .iter()
+            .find(|(id, _)| *id == client_id.0)
+            .map(|(_, stream)| Arc::clone(stream))
+        else {
             continue;
         };
-        if let Ok(envelope) = BridgeCodec::encode_line(&BridgeEnvelope::Response(response.clone())) {
+        if let Ok(envelope) = BridgeCodec::encode_line(&BridgeEnvelope::Response(response.clone()))
+        {
             let guard = client.lock().expect("client mutex poisoned");
-            let _ = write_all_fd(guard.as_raw_fd(), &envelope);
+            if write_all_fd_bounded(guard.as_raw_fd(), &envelope, CLIENT_WRITE_TIMEOUT)
+                != BoundedWrite::Written
+            {
+                wedged.push(client_id.0);
+            }
         }
+    }
+
+    wedged.sort_unstable();
+    wedged.dedup();
+    for id in wedged {
+        eprintln!(
+            "[open-island] client {id} wedged its stream write — dropping with pending release"
+        );
+        {
+            let mut core = host.core.lock().expect("bridge core mutex poisoned");
+            core.handle_disconnect(ClientId(id));
+        }
+        host.remove_client(id);
     }
 }
 
