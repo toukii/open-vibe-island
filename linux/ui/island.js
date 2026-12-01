@@ -96,6 +96,8 @@
   var pathEl = document.getElementById("island-path");
   var pillEl = document.getElementById("pill");
   var panelSurfaceEl = document.getElementById("panel-surface");
+  var completionSurfaceEl = document.getElementById("completion-surface");
+  var completionCardEl = document.getElementById("completion-card");
   var panelEl = document.getElementById("panel");
   var sectionsEl = document.getElementById("sections");
   var overviewEl = document.getElementById("overview");
@@ -104,6 +106,7 @@
   // closed | opening | open | closing — drives CSS cross-fade via
   // body[data-island].
   var state = "closed";
+  var surfaceMode = "list";
   var fromRect = CLOSED;
   var toRect = CLOSED;
   var animator = null;
@@ -129,6 +132,11 @@
     bodyEl.setAttribute("data-island", next === "open" || next === "opening" ? "open" : "closed");
   }
 
+  function setSurfaceMode(next) {
+    surfaceMode = next;
+    bodyEl.setAttribute("data-surface", next);
+  }
+
   function lerpRect(a, b, t) {
     return {
       x: a.x + (b.x - a.x) * t,
@@ -143,13 +151,13 @@
     if (window.OpenIslandShapes) {
       pathEl.setAttribute("d", window.OpenIslandShapes.islandPath(rect.x, rect.w, rect.h, rect.r));
     }
-    panelSurfaceEl.style.height = rect.h + "px";
-    // The opaque panel backing follows the exact same morph rect as the SVG
-    // silhouette. Content keeps a fixed 420px layout; only this backing is
-    // clipped/moved, so measuring the next snapshot cannot feed the morph.
-    panelSurfaceEl.style.setProperty("--surface-x", rect.x + "px");
-    panelSurfaceEl.style.setProperty("--surface-w", rect.w + "px");
-    panelSurfaceEl.style.setProperty("--surface-r", rect.r + "px");
+    // Both opaque backings follow the morph rect; content stays fixed at 420px.
+    [panelSurfaceEl, completionSurfaceEl].forEach(function (surface) {
+      surface.style.height = rect.h + "px";
+      surface.style.setProperty("--surface-x", rect.x + "px");
+      surface.style.setProperty("--surface-w", rect.w + "px");
+      surface.style.setProperty("--surface-r", rect.r + "px");
+    });
   }
 
   function currentRect() {
@@ -168,15 +176,38 @@
     cancelAnimator();
     fromRect = currentRect();
     toRect = target;
-    animator = driverFactory(function (progress) {
-      lastPainted = lerpRect(fromRect, toRect, progress);
-      applyRect(lastPainted);
-    }, function () {
+    var driver = null;
+    var watchdog = null;
+    var finished = false;
+
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (watchdog !== null) clearTimeout(watchdog);
+      if (driver) driver.cancel();
       animator = null;
       lastPainted = toRect;
       applyRect(toRect);
       if (onDone) onDone();
-    });
+    }
+
+    driver = driverFactory(function (progress) {
+      if (finished) return;
+      lastPainted = lerpRect(fromRect, toRect, progress);
+      applyRect(lastPainted);
+    }, finish);
+    animator = {
+      cancel: function () {
+        if (finished) return;
+        finished = true;
+        if (watchdog !== null) clearTimeout(watchdog);
+        if (driver) driver.cancel();
+      },
+    };
+    watchdog = setTimeout(function () {
+      probe("morph watchdog committed target=" + Math.round(target.w) + "x" + Math.round(target.h));
+      finish();
+    }, target === CLOSED ? 450 : 1200);
   }
 
   // --------------------------------------------------------------------
@@ -663,6 +694,16 @@
     return rect;
   }
 
+  function measureCompletionRect() {
+    return {
+      x: OPEN_BASE.x,
+      y: OPEN_BASE.y,
+      w: OPEN_BASE.w,
+      h: Math.min(completionCardEl.offsetHeight + V_PADDING * 2, SURFACE_H),
+      r: OPEN_BASE.r,
+    };
+  }
+
   function renderPanel(snapshot) {
     var sections = buildSections(snapshot.listSessions || [], snapshot.serverNowMs);
     renderSections(sections);
@@ -674,15 +715,18 @@
   // Expand / collapse (ADR-7 morph)
   // --------------------------------------------------------------------
 
-  function expand(reason) {
+  function expand(reason, mode) {
     if (state === "open" || state === "opening") return;
 
-    // Content must exist before measuring; empty list renders the hint.
-    renderPanel(lastSnapshot || { listSessions: [], serverNowMs: Date.now() });
+    var completion = mode === "completion";
+    setSurfaceMode(completion ? "completion" : "list");
+    if (!completion) {
+      renderPanel(lastSnapshot || { listSessions: [], serverNowMs: Date.now() });
+    }
 
     setBodyState("opening");
     expandedAt = Date.now();
-    var target = measureOpenRect();
+    var target = completion ? measureCompletionRect() : measureOpenRect();
     // Timing evidence for the real-machine log: morph start + the settle
     // "panel open" line bracket the transition; the SVG path is rewritten
     // on every in-between frame (never cleared), so the island silhouette
@@ -715,9 +759,14 @@
     pillEl.classList.add("hidden");
   }
 
+  function presentCompletion() {
+    expand("completion", "completion");
+  }
+
   function collapse(reason) {
     if (state === "closed" || state === "closing") return;
 
+    var closingSurface = surfaceMode;
     setBodyState("closing");
     var from = currentRect();
     probe(
@@ -738,7 +787,11 @@
       lastPainted = null;
       fromRect = toRect = CLOSED;
       applyRect(CLOSED);
+      setSurfaceMode("list");
       probe("panel closed reason=" + reason);
+      if (window.OpenIslandDoneCard) {
+        window.OpenIslandDoneCard.surfaceClosed(reason, closingSurface);
+      }
     });
 
     pushBounds(false, CLOSED);
@@ -844,8 +897,12 @@
     lastSnapshot = snapshot;
     if (!snapshot) return;
     if (state === "open" || state === "opening") {
-      renderPanel(snapshot);
-      retargetOpen(measureOpenRect());
+      if (surfaceMode === "completion") {
+        retargetOpen(measureCompletionRect());
+      } else {
+        renderPanel(snapshot);
+        retargetOpen(measureOpenRect());
+      }
     }
   }
 
@@ -929,6 +986,7 @@
       return;
     }
     applyRect(CLOSED);
+    setSurfaceMode("list");
     setBodyState("closed");
     setupDismiss();
     setupCloseButton();
@@ -942,9 +1000,11 @@
 
   window.OpenIslandIsland = {
     expand: expand,
+    presentCompletion: presentCompletion,
     collapse: collapse,
     renderSnapshot: renderSnapshot,
     state: function () { return state; },
+    surface: function () { return surfaceMode; },
   };
 
   init();

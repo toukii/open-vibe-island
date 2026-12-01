@@ -84,9 +84,29 @@
       </div>
     </div>
 
+    <!-- Transient completion surface (S5): independent of the session list. -->
+    <div class="completion-surface" id="completion-surface">
+      <article class="completion-card" id="completion-card" role="status" aria-live="polite">
+        <header class="completion-header">
+          <span class="completion-status-dot" id="completion-status-dot"></span>
+          <div class="completion-heading">
+            <span class="completion-kicker">COMPLETED</span>
+            <span class="completion-title" id="completion-title"></span>
+          </div>
+          <span class="completion-agent" id="completion-agent"></span>
+        </header>
+        <div class="completion-markdown" id="completion-markdown"></div>
+        <div class="completion-empty" id="completion-empty">完成</div>
+        <div class="completion-queue" id="completion-queue"></div>
+      </article>
+    </div>
+
     <script src="shapes/pill-path.js"></script>
     <script src="spring.js"></script>
+    <script src="vendor/marked/marked.min.js"></script>
+    <script src="vendor/dompurify/purify.min.js"></script>
     <script src="pill.js"></script>
     <script src="island.js"></script>
+    <script src="done-card.js"></script>
   </body>
 </html>

@@ -78,8 +78,9 @@
     return (document.body.getAttribute("data-island") || "closed") === "closed";
   }
 
-  function popPill(sessionId) {
-    if (!window.OpenIslandSpring || popSpring || !islandCollapsed()) return;
+  function popPill(sessionId, kind) {
+    if (!window.OpenIslandSpring || !islandCollapsed()) return;
+    if (popSpring) cancelPop();
     popSpring = new window.OpenIslandSpring.Spring({
       response: POP_RESPONSE,
       dampingFraction: POP_DAMPING,
@@ -105,7 +106,7 @@
       popTimer = null;
       if (popSpring) popSpring.setTarget(1);
     }, POP_HOLD_MS);
-    probePill("attention popping session=" + sessionId + " scale=" + POP_SCALE);
+    probePill((kind || "attention") + " popping session=" + sessionId + " scale=" + POP_SCALE);
   }
 
   function cancelPop() {
@@ -221,6 +222,9 @@
     labelEl.textContent = snapshot.label || "";
     renderGrid(snapshot.sessions, snapshot.overflow);
     trackAttention(snapshot);
+    if (window.OpenIslandDoneCard) {
+      window.OpenIslandDoneCard.enqueueMany(snapshot.completionNotices);
+    }
 
     // End-to-end trace for real-machine verification: hook payload →
     // reducer → snapshot → webview render, one line in the app log. The
@@ -346,6 +350,10 @@
     tick();
     setInterval(tick, 2200);
   }
+
+  window.OpenIslandPill = {
+    pop: function (sessionId, kind) { popPill(sessionId, kind); },
+  };
 
   setupHover();
 
