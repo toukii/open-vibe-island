@@ -7,12 +7,15 @@
  *   paper #f1ead9  (V6Palette.paper)
  *   hairline rgba(255,255,255,0.09), paper at 22% for inert content.
  *
- * S3 surface model (ADR-6): ONE transparent 520x610 layer surface carries
+ * Feedback round 2 narrowed the shell: surface 420 wide (mac reference 520),
+ * collapsed pill 240x38. Base colors and radii are untouched.
+ *
+ * S3 surface model (ADR-6): ONE transparent 420x610 layer surface carries
  * everything. The silhouette is the single SVG path #island-path (painted
  * by shapes/pill-path.js, morphed per frame by island.js); the two content
  * layers sit above it:
- *   .pill           — collapsed content, permanently 340x38 at left = 90
- *                     ((520-340)/2, the surface-centered pill position the
+ *   .pill           — collapsed content, permanently 240x38 at left = 90
+ *                     ((420-240)/2, the surface-centered pill position the
  *                     Rust input region mirrors)
  *   .panel-surface  — expanded content, height driven inline by island.js
  *                     every animation frame
@@ -40,9 +43,9 @@ body {
   /* The layer surface is transparent; only the morphing path paints. */
   background: transparent;
   overflow: hidden;
-  /* ADR-6: the window never resizes — 520x610 forever, matching
+  /* ADR-6: the window never resizes — 420x610 forever, matching
      tauri.conf.json windows[0] and platform/layer_shell.rs WINDOW_LOGICAL_*. */
-  width: 520px;
+  width: 420px;
   height: 610px;
 }
 
@@ -67,8 +70,8 @@ body {
 .pill {
   position: absolute;
   top: 0;
-  left: 90px; /* (520 - 340) / 2 — centered, mirrors collapsed_bounds() */
-  width: 340px;
+  left: 90px; /* (420 - 240) / 2 — centered, mirrors collapsed_bounds() */
+  width: 240px;
   height: 38px;
   box-sizing: border-box;
   z-index: 1;
@@ -129,7 +132,9 @@ body[data-island="closed"] .pill {
   overflow: hidden;
   text-overflow: ellipsis;
   margin-left: 6px;
-  max-width: 200px;
+  /* 240-wide pill budget: 202 inner − 24 bars − 6 margin − 6 gap − ≤25 grid
+     ≈ 141; ellipsis (feedback round 2: nothing may widen the pill). */
+  max-width: 138px;
 }
 
 .label:empty {
@@ -225,8 +230,9 @@ body[data-island="closed"] .pill {
 /* ---------------------------------------------------------------------------
  * AgentsGrid port (AgentsGridBody / AgentsGridTileView):
  * - balancedRows(n) hand-tuned row distribution (see pill.js);
- * - geometry: ≥3 rows → 6px cells / 1.5px gap / 1px radius, else
- *   8px / 2px / 1.5px;
+ * - geometry: ≥3 rows → 5px cells / 1.5px gap / 1px radius, else
+ *   7px / 2px / 1.5px (shrunk one step for the 240-wide pill, feedback
+ *   round 2; base colors unchanged);
  * - running = brand color at full opacity, idle = brand color at 22%,
  *   waiting = 0.35↔1 breathing pulse (ease-in-out 0.7s autoreverse);
  * - >9 sessions collapse to 7 tiles + one "+N" overflow tile.
@@ -251,15 +257,15 @@ body[data-island="closed"] .pill {
 .grid[data-rows="1"], .grid[data-rows="2"] { gap: 2px; }
 .grid[data-rows="1"] .cell,
 .grid[data-rows="2"] .cell {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 1.5px;
 }
 
 .grid[data-rows="3"] { gap: 1.5px; }
 .grid[data-rows="3"] .cell {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 1px;
 }
 
@@ -280,12 +286,15 @@ body[data-island="closed"] .pill {
   color: var(--paper);
   font-family: var(--mono);
   font-weight: 700;
-  font-size: 5px;
+  font-size: 4.5px;
   line-height: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   opacity: 1;
+  /* Keep "+N" legible even when the sibling cells shrink to 5px. */
+  min-width: 7px;
+  min-height: 7px;
 }
 
 /* ---------------------------------------------------------------------------
@@ -299,7 +308,7 @@ body[data-island="closed"] .pill {
   position: absolute;
   top: 0;
   left: 0;
-  width: 520px;
+  width: 420px;
   height: 0; /* island.js paints style.height every morph frame */
   z-index: 2;
   overflow: hidden;
@@ -459,14 +468,18 @@ body[data-island="closed"] .panel-surface {
   background: rgba(241, 234, 217, 0.1);
 }
 
-/* --- Session rows ---------------------------------------------------------- */
+/* --- Session rows ----------------------------------------------------------
+ * Feedback round 2: every session renders as exactly TWO ellipsized lines —
+ *   line 1 = status dot + title            (ellipsis)
+ *   line 2 = summary, age pushed right     (ellipsis)
+ * Nothing may widen the panel or wrap: every flex child is min-width:0 with
+ * overflow hidden. The agent badge was dropped as the dispensable third
+ * element (agent identity stays in the title and the dot/section tint).
+ * ------------------------------------------------------------------------- */
 
 .row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
   margin: 0 8px;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 8px;
   transition: background-color 0.12s ease-out;
 }
@@ -480,14 +493,15 @@ body[data-island="closed"] .panel-surface {
   opacity: 0.7;
 }
 
-.row-indicator {
-  flex: none;
-  width: 12px;
+.row-line {
   display: flex;
-  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
 .dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -503,12 +517,9 @@ body[data-island="closed"] .panel-surface {
   to   { opacity: 1; }
 }
 
-.row-main {
+.row-title {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.row-title {
   font-size: 12px;
   font-weight: 500;
   color: var(--paper);
@@ -517,8 +528,14 @@ body[data-island="closed"] .panel-surface {
   text-overflow: ellipsis;
 }
 
+/* Line 2 aligns with the title text (dot 7px + gap 7px). */
+.row-line2 {
+  padding-left: 14px;
+}
+
 .row-summary {
-  margin-top: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 10px;
   color: var(--paper-45);
   white-space: nowrap;
@@ -526,28 +543,13 @@ body[data-island="closed"] .panel-surface {
   text-overflow: ellipsis;
 }
 
-.row-side {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-
-/* AgentSessionRow.agentBadgeTitle — brand colors inline (island.js) */
-.agent-badge {
-  box-sizing: border-box;
-  padding: 3px 5px;
-  border: 1px solid;
-  border-radius: 4px;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  line-height: 1;
-}
-
 /* Relative age, monospace (inherited) with tabular figures so the 30s
-   refresh never reflows the row; the active/inactive color is inline. */
+   refresh never reflows the row; the active/inactive color is inline.
+   margin-left:auto pushes it to the row's right edge — also when the
+   summary is empty and line 2 carries the age alone. */
 .age {
+  flex: none;
+  margin-left: auto;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }

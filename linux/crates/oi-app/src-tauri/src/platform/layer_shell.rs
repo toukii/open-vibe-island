@@ -29,11 +29,18 @@ const NAMESPACE: &str = "open-island";
 /// `tauri.conf.json` `windows[0]` and `ui/index.html` (the SVG canvas and
 /// the two content layers are laid out against these numbers).
 ///
-/// 520 = mac `preferredTopBarOpenedPanelWidth`; 610 = 2 (vertical padding)
-/// + 36 (panel header) + 560 (session list AutoHeight cap) + 10 (footer)
-/// + 2, i.e. exactly the largest shape the island can take.
-const WINDOW_LOGICAL_WIDTH: i32 = 520;
+/// 420 = feedback round 2: narrowed from the mac
+/// `preferredTopBarOpenedPanelWidth` (520) because the island read as too
+/// wide on the real machine; 610 = 2 (vertical padding) + 36 (panel header)
+/// + 560 (session list AutoHeight cap) + 10 (footer) + 2, i.e. exactly the
+/// largest shape the island can take.
+const WINDOW_LOGICAL_WIDTH: i32 = 420;
 const WINDOW_LOGICAL_HEIGHT: i32 = 610;
+
+/// Collapsed pill size, logical pixels (ui/index.html CLOSED rect). Narrowed
+/// 340 → 240 with the surface (feedback round 2).
+const PILL_WIDTH: i32 = 240;
+const PILL_HEIGHT: i32 = 38;
 
 /// A logical-pixel rectangle for the input region.
 #[derive(Clone, Copy, Debug)]
@@ -124,11 +131,11 @@ pub fn attach_top_center_overlay(
     true
 }
 
-/// Collapsed pill hit target: 340×38, horizontally centered in the surface
-/// (matches `ui/index.html` CLOSED_RECT / the old 340-wide surface).
+/// Collapsed pill hit target: 240×38, horizontally centered in the surface
+/// (matches `ui/index.html` CLOSED / the old 340-wide surface).
 fn collapsed_bounds() -> Bounds {
-    let x = (WINDOW_LOGICAL_WIDTH - 340) / 2;
-    Bounds { x, y: 0, width: 340, height: 38 }
+    let x = (WINDOW_LOGICAL_WIDTH - PILL_WIDTH) / 2;
+    Bounds { x, y: 0, width: PILL_WIDTH, height: PILL_HEIGHT }
 }
 
 /// Replaces the Wayland input region with `bounds`. Transparent areas

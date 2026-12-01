@@ -74,9 +74,11 @@
 
   function cellGeometry(rowCount) {
     // ≥3 rows shrink so the matrix fits the pill's vertical budget (~20pt).
+    // One step smaller than the reference since the 240-wide pill (feedback
+    // round 2) leaves the grid less breathing room; colors are untouched.
     return rowCount >= 3
-      ? { cell: 6, gap: 1.5, radius: 1 }
-      : { cell: 8, gap: 2, radius: 1.5 };
+      ? { cell: 5, gap: 1.5, radius: 1 }
+      : { cell: 7, gap: 2, radius: 1.5 };
   }
 
   function cellState(session) {

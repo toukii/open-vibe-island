@@ -4,16 +4,17 @@
  * Ports the macOS reference (all read-only Swift):
  * - OverlayPanelController: the window is permanently the OPENED size and
  *   never resizes; closed/opened are two cross-fading surfaces inside it.
- *   The Linux layer surface mirrors that (ADR-6): 520x610 always, input
- *   region follows the visible shape via the `set_island_bounds` command.
+ *   The Linux layer surface mirrors that (ADR-6): 420x610 always (feedback
+ *   round 2 narrowed the mac 520), input region follows the visible shape
+ *   via the `set_island_bounds` command.
  * - OpenedIslandSurfaceShape(.topBar) = V6ClosedPillShape(cornerRadius: 22):
- *   collapsed (340×38, r19) and expanded (520×H, r22) share ONE parametric
+ *   collapsed (240×38, r19) and expanded (420×H, r22) share ONE parametric
  *   path, so the morph is a per-frame (x, w, h, r) interpolation — no
  *   general path morphing, which is what keeps it smooth in webkit (ADR-7).
  * - IslandPanelView.swift:556–864: overview header, state sections
  *   (Needs approval / Needs answer / In progress / Just done / Idle) with
- *   count badges, rows with status dot / title / summary / agent badge /
- *   monospace age, AutoHeightScrollView cap 560px.
+ *   count badges, two-line rows (dot + title / summary + monospace age,
+ *   feedback round 2), AutoHeightScrollView cap 560px.
  * - Dismiss entries (ADR-8): Esc keydown, pointer leaving the island
  *   (150ms grace), click outside = keyboard loss while expanded
  *   (`island-blur` event from the GTK is-active hook).
@@ -29,12 +30,14 @@
 
   // --------------------------------------------------------------------
   // Geometry — must match platform/layer_shell.rs WINDOW_LOGICAL_*.
+  // Feedback round 2 narrowed the shell: surface 420 (mac 520), collapsed
+  // pill 240x38; radii and height are unchanged.
   // --------------------------------------------------------------------
 
-  var SURFACE_W = 520;
+  var SURFACE_W = 420;
   var SURFACE_H = 610;
-  var CLOSED = { x: 90, y: 0, w: 340, h: 38, r: 19 };
-  var OPEN_BASE = { x: 0, y: 0, w: 520, h: 610, r: 22 };
+  var CLOSED = { x: 90, y: 0, w: 240, h: 38, r: 19 };
+  var OPEN_BASE = { x: 0, y: 0, w: 420, h: 610, r: 22 };
   var HEADER_H = 36;
   var FOOTER_H = 10;
   var V_PADDING = 2;
@@ -197,13 +200,6 @@
     return TINT.completed;
   }
 
-  // IslandSessionRow.agentBadgeTitle: claude keeps its name, everything else
-  // falls back to the lowercase short name.
-  function badgeTitle(session) {
-    if (session.tool === "claudeCode") return "claude";
-    return String(session.tool || "agent").toLowerCase();
-  }
-
   // AppModel.stateGroupedSections — order matters, empty sections dropped.
   function buildSections(sessions, serverNowMs) {
     var withAge = sessions.map(function (session) {
@@ -267,6 +263,10 @@
     return node;
   }
 
+  // Two-line row (feedback round 2): line 1 = dot + title, line 2 =
+  // summary + age. The agent badge is dropped — the title and the dot/section
+  // tint already carry agent identity, and the narrower panel prefers one
+  // ellipsized text column ( IslandSessionRow port, badge omitted).
   function makeRow(entry) {
     var session = entry.session;
     var tint = statusTint(session, entry.presence);
@@ -274,30 +274,21 @@
     var row = el("div", "row presence-" + entry.presence + " phase-" + session.phase);
     row.setAttribute("data-id", session.id);
 
-    var indicator = el("span", "row-indicator");
+    var line1 = el("div", "row-line");
     var dot = el("span", "dot" + (entry.presence === "running" || isAttention(session) ? " pulse" : ""));
     dot.style.background = tint;
     dot.style.setProperty("--dot-tint", tint);
-    indicator.appendChild(dot);
-    row.appendChild(indicator);
+    line1.appendChild(dot);
+    var title = el("span", "row-title");
+    line1.appendChild(title);
+    row.appendChild(line1);
 
-    var main = el("div", "row-main");
-    var title = el("div", "row-title");
-    main.appendChild(title);
-    var summary = el("div", "row-summary");
-    main.appendChild(summary);
-    row.appendChild(main);
-
-    var side = el("div", "row-side");
-    var badge = el("span", "agent-badge");
-    badge.textContent = badgeTitle(session);
-    badge.style.color = session.brandColor;
-    badge.style.background = hexWithAlpha(session.brandColor, 0.13);
-    badge.style.borderColor = hexWithAlpha(session.brandColor, 0.24);
-    side.appendChild(badge);
+    var line2 = el("div", "row-line row-line2");
+    var summary = el("span", "row-summary");
+    line2.appendChild(summary);
     var age = el("span", "age");
-    side.appendChild(age);
-    row.appendChild(side);
+    line2.appendChild(age);
+    row.appendChild(line2);
 
     updateRow(row, entry);
     return row;
@@ -397,8 +388,12 @@
       overviewEl.appendChild(metric);
     });
     // ViewThatFits port: fall back to compact titles when the full row would
-    // clip (one forced reflow, cheap at this size).
-    var available = panelEl.clientWidth - 90; // header title + paddings
+    // clip (one forced reflow, cheap at this size). Reserved width is
+    // measured off the title element so the narrower 420 panel compacts at
+    // the right point instead of a magic constant.
+    var titleEl = panelEl.querySelector(".panel-title");
+    var reserved = (titleEl ? titleEl.offsetWidth : 64) + 42; // + 16px pads + 10px gap
+    var available = panelEl.clientWidth - reserved;
     if (overviewEl.scrollWidth > available && available > 0) {
       overviewEl.setAttribute("data-compact", "true");
     } else {

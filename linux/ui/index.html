@@ -10,21 +10,25 @@
       One fixed layer surface, two cross-fading shapes (S3, ADR-6/7).
 
       Geometry must match tauri.conf.json windows[0] and
-      platform/layer_shell.rs WINDOW_LOGICAL_*: 520x610 permanently — the mac
+      platform/layer_shell.rs WINDOW_LOGICAL_*: 420x610 permanently — the mac
       panel never resizes either ("window never resizes",
-      OverlayPanelController.panelSize). The layer surface's Wayland input
-      region tracks the visible shape only (pill 340x38 ↔ island rect), so
-      the transparent remainder stays click-through.
+      OverlayPanelController.panelSize). Width deviates from the mac 520 on
+      purpose (real-machine feedback round 2: the island read as too wide);
+      the Linux surface, the morph rects and the input region all use 420.
+      The layer surface's Wayland input region tracks the visible shape only
+      (pill 240x38 ↔ island rect), so the transparent remainder stays
+      click-through.
 
       COLLAPSED: pill silhouette (V6ClosedPillShape port — flat top + bottom
-      semicircle r = 19) centered at x=90. Layout mirrors the reference
-      V6ClosedPill external mode:
+      semicircle r = 19) centered at x=90 ((420−240)/2). Layout mirrors the
+      reference V6ClosedPill external mode:
         [UnifiedBars glyph] [center label] ....... [AgentsGrid | ×N badge]
 
       EXPANDED: the island (topBar profile = same path family with r = 22,
       OpenedIslandSurfaceShape) holds the session list ported from
       IslandPanelView.swift:556–864 — overview header, state sections with
-      counts, rows with status dot / title / summary / agent badge / mono age.
+      counts, rows as two ellipsized lines (status dot + title / summary +
+      mono age; feedback round 2), plus the header close button.
 
       The morph interpolates (x, w, h, r) of ONE parametric path (ADR-7):
       expand spring(response 0.42, damping 0.8), collapse
@@ -35,7 +39,7 @@
       Tauri event and is rendered by pill.js / island.js via
       window.__TAURI__ (decision + rationale: docs/linux-port.md ADR-5).
     -->
-    <svg id="island-shape" width="520" height="610" viewBox="0 0 520 610" aria-hidden="true">
+    <svg id="island-shape" width="420" height="610" viewBox="0 0 420 610" aria-hidden="true">
       <path id="island-path" d="" fill="#0d0d0f" />
     </svg>
 
