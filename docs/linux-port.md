@@ -218,22 +218,34 @@ LEFT+RIGHT 拉满宽的方案继续成立）。
   （spring.js，S2 hover 同源）；
 - 收起：timingCurve(0.4, 0, 0.2, 1) 计 0.30s（cubic-bezier x(u)=t 牛顿迭代
   + 二分兜底求 progress）；
-- 内容交叉淡入：easeOut 0.18s，**展开侧延迟 0.12s**（剪影先动），
-  卸载延迟 0.36s；CSS 由 `body[data-island]` 状态翻转驱动；
+- 内容交叉淡入：easeOut 0.18s；被揭示层延迟 **0.06s**——严格小于对侧
+  0.18s 淡出时长，两内容层任一时刻至少一层可见，morph 全程岛不空窗
+  （反馈轮 4 修订；旧值 0.12s 延迟 + 0.36s 卸载会让药丸先彻底消失再等
+  面板，用户读作「刘海消失」）。内容层永久驻留（只靠 opacity +
+  pointer-events，不再 display:none 卸载）——display:none 重入会整段
+  跳过 transition，时序不确定；CSS 由 `body[data-island]` 状态翻转驱动；
 - 动画器取消：spring.js 新增 `stop()`——硬停 rAF、pending 帧观察到 stopped
   后不再续排、不再回调。morph retarget/取消（如展开中途收起）依赖它，
   否则旧动画器继续写 path，与新动画器双写竞态。
 
-### ADR-8：收起入口（Esc / 指针离开 / 点击外部 = 键盘丢失）
+### ADR-8：收起入口（Esc / 点击外部 = 键盘丢失 / 关闭按钮）
 
-**决定**：三个收起入口，全部收敛到同一 collapse 路径——
+**决定**（反馈轮 4 修订：移除「指针离开」入口）：三个收起入口，全部收敛到
+同一 collapse 路径——
 1. **Esc** keydown：展开态 surface 持 OnDemand keyboard，webview 收得到 key；
-2. **指针离开岛面**：150ms 宽限期，重入取消（防扫过误收）；
-3. **点击外部**：展开态 OnDemand keyboard 下，第一次外部点击必然把合成器
+2. **点击外部**：展开态 OnDemand keyboard 下，第一次外部点击必然把合成器
    焦点移走 → GTK `is-active` 翻 false → Rust 发 `island-blur` 事件 →
    webview collapse。这是 Linux 上「点击外部关闭」的等价信号：mac 用
    NSPanel 的 resign-key 观察，Wayland layer-shell 没有对应回调，借
-   keyboard-focus 语义翻译。
+   keyboard-focus 语义翻译；
+3. **头部关闭按钮**（反馈轮 2 新增的可见入口）。
+
+另有第 4 条**非用户入口**：行点击跳转成功后自动收起（reason=jump，焦点已
+移去终端，对齐 mac popover 语义）。
+
+指针离开岛面（150ms 宽限，原第 2 条）**已移除**（反馈轮 4）：用户明确要求
+鼠标在岛面/会话列表上移动（行间隙也不例外）时岛绝不收起——扫过即收是负
+体验；指针自由度归鼠标，「想收」归点击外部/Esc/关闭按钮。
 
 ### Sprint 3 验证记录（真机：Hyprland 0.56.2，2026-12-01）
 
@@ -317,3 +329,46 @@ socket 写 resolvePermission envelope）：
 
 验证缺口：真实 UI 点击 Allow/Deny 留用户验收（headless 无法合成点击）；
 Codex 阻断路径只接了协议位与 golden，真机验证按计划放 S6。
+
+### 反馈修复轮 2（2026-12-01，用户真机体验反馈）
+
+用户原话：「点击药丸后，会展示当前的 agent 会话；然后刘海屏会消失；而每个
+会话的信息展示又有间隔，导致鼠标也不好挪过去。」拆成三个修复：
+
+**① 展开全程岛形不消失**（fix: continuous island visibility）
+- 剪影本就由 ADR-7 morph path 逐帧插值、从不消失；空窗出在**内容层**：
+  药丸 0.18s 立即淡出、面板延迟 0.12s 才开始淡入，且旧代码在 0.36s 后
+  `display:none` 卸载——display:none 重入会让 webkit 整段跳过 transition，
+  时序不确定。
+- 修复：交叉淡入改**重叠时序**——被揭示层延迟 0.06s，严格小于对侧
+  0.18s 淡出时长（面板开始淡入时药丸必然还有可见内容，反之亦然）；
+  内容层永久驻留，卸载定时器删除。新增 `morph start expand/collapse`
+  probe 与既有 settle probe 一起构成真机时序证据链。
+
+**② 移除「指针离开自动收起」**（fix: drop pointer-leave dismissal）
+- 入口清单变更：~~指针离开（150ms 宽限）~~ 移除；保留 Esc / 点击外部
+  （island-blur，宽限抑制保留）/ 关闭按钮（+ 行跳转成功 reason=jump
+  自动收起）。ADR-8 已同步修订。
+- island-blur 抑制在 ADR-9 两条宽限（展开 settle 后 900ms、面板内
+  pointerdown 后 400ms）之外新增更强的一条：**指针仍在 surface 矩形内
+  （`body` 的 `:hover`）→ 忽略 blur**。真实的外部点击必然先把光标移出
+  input region（`:hover` 随 pointerleave 清除）再触发焦点变化，因此
+  「hover 中收到 blur」只能是 GTK 焦点抖动。每条抑制都有独立 probe 行。
+
+**③ 行间隔鼠标迁移断裂**（fix: rows mouse-traversable）
+- 会话行原为 `margin: 0 8px` 通栏内缩——行框外的 8px 竖向条带 hover
+  高亮与可点 affordance 双双缺席，加上分区头 `padding: 10px 16px 4px`
+  的透明带，鼠标跨行时反复进出「没东西可点」区。
+- 修复：行改**通栏**（`margin: 0`、`padding: 5px 16px`，文字对齐 16px
+  不变），行间零纵向 margin 紧贴堆叠，hover 热区 = 整个面板宽 × 整行高，
+  无缝可跨；分区头紧凑化 `7px 16px 3px`。
+- input region 确认：展开态推送的就是整个面板矩形 `set_island_bounds
+  expanded=true rect=420xH at (0,0)`（`measureOpenRect` 全宽全高），
+  行间隙对应的透明像素也在命中区内。
+
+验证：headless DOM-shim 39 断言全绿（morph 逐帧 path 非空且持续插值、
+两次展开 fade 都真实运行、pointer-leave 不再触发收起、`:hover` 中 blur
+被抑制、blur 出 hover 且过宽限仍正常收起、Esc / 关闭按钮收起、CSS 重叠
+不变式 `0.06 ≤ 0.18` 双向成立、行通栏/分区头紧凑、row DOM 跨快照复用）；
+`node --check` + `cargo test -p oi-app` + 重建后真机注入 permission-request
+渲染见 ui-render。真机点击链路（展开/收起/跨行移动鼠标）留用户验收。

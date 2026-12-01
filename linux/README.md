@@ -200,8 +200,11 @@ cd linux && cargo build -p oi-app && ./target/debug/oi-app
 
   app 日志应出现 `ui-render bars=… running=N … cells=[tool:phase,…]` 一行/
   次推送（hook → bridge → reducer → snapshot → webview 端到端）；
-- 展开态日志（点击药丸后）：`island bounds expanded=true rect=520xH at (0,0)`
-  + `ui-render panel open reason=pill-click …`；收起对应 `expanded=false`
-  + `panel closed reason=…`（esc / click-outside / pointer-leave）。
+- 展开态日志（点击药丸后）：`morph start expand from=240x38 to=420xH`
+  → `island bounds expanded=true rect=420xH at (0,0)`
+  + `ui-render panel open reason=pill-click …`；收起对应 `morph start
+  collapse` + `expanded=false` + `panel closed reason=…`（esc /
+  click-outside / close-button / jump——指针离开入口已移除，反馈轮 4）。
   **展开与收起的真机点击链路待人工验证**（无头环境无法合成点击/焦点），
-  其 JS 侧已由 DOM-shim 冒烟覆盖，清单见 `docs/linux-port.md` Sprint 3。
+  其 JS 侧已由 DOM-shim 冒烟覆盖，清单见 `docs/linux-port.md`
+  Sprint 3 与反馈修复轮 2。

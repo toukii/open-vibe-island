@@ -15,9 +15,12 @@
  *   (Needs approval / Needs answer / In progress / Just done / Idle) with
  *   count badges, two-line rows (dot + title / summary + monospace age,
  *   feedback round 2), AutoHeightScrollView cap 560px.
- * - Dismiss entries (ADR-8): Esc keydown, pointer leaving the island
- *   (150ms grace), click outside = keyboard loss while expanded
- *   (`island-blur` event from the GTK is-active hook).
+ * - Dismiss entries (ADR-8, amended feedback round 4): Esc keydown, the
+ *   header close button, and click outside = keyboard loss while expanded
+ *   (`island-blur` event from the GTK is-active hook, ignored while the
+ *   pointer is over the surface). Pointer-leave dismissal was REMOVED:
+ *   the cursor must be able to traverse the expanded list — gaps
+ *   included — without collapsing the island.
  *
  * Animation parameters (research-report §2.3):
  *   expand:  spring(response 0.42, dampingFraction 0.8)
@@ -68,7 +71,6 @@
   var EXPAND_RESPONSE = 0.42;
   var EXPAND_DAMPING = 0.8;
   var COLLAPSE_DURATION = 0.3;
-  var POINTER_GRACE_MS = 150;
   // island-blur suppression (feedback round 2, "close button cannot be
   // clicked"): the real-machine log showed every expand followed by a
   // transient OnDemand keyboard acquire/lose bounce (GTK is-active flip)
@@ -77,7 +79,12 @@
   // interaction could land. Blur events are ignored (a) for a short window
   // after the expand settles, (b) within a window after a pointerdown that
   // hit the surface (an outside click can never produce one — the Wayland
-  // input region excludes it). Both leave a probe line as evidence.
+  // input region excludes it), and (c) whenever the pointer is still over
+  // the surface rectangle — :hover on <body> tracks exactly that, and a
+  // real outside click clears it before the focus change lands (feedback
+  // round 4: the pointer must be free to rest anywhere on the island,
+  // row gaps included, without the panel folding). Each suppression leaves
+  // a probe line as evidence.
   var BLUR_GRACE_AFTER_EXPAND_MS = 900;
   var BLUR_GRACE_INSIDE_CLICK_MS = 400;
 
@@ -100,7 +107,6 @@
   var fromRect = CLOSED;
   var toRect = CLOSED;
   var animator = null;
-  var pointerTimer = null;
   var lastSnapshot = null;
   // island-blur suppression state (see the grace constants above).
   var expandedAt = 0;
@@ -617,7 +623,6 @@
 
   function collapse(reason) {
     if (state === "closed" || state === "closing") return;
-    if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
 
     setBodyState("closing");
     var from = currentRect();
@@ -751,26 +756,21 @@
   }
 
   // --------------------------------------------------------------------
-  // Dismiss entries (ADR-8)
+  // Dismiss entries (ADR-8, amended feedback round 4)
+  //
+  // Exactly two implicit entries remain — Esc and click-outside — plus the
+  // visible header close button. The old "pointer leaving the island"
+  // entry (150ms grace) was removed: crossing the session list, including
+  // the transparent bands around section headers, must never fold the
+  // island, and a cursor resting anywhere on the surface must keep it
+  // open. A successful row jump still collapses ("jump"): the focus moved
+  // to the terminal, matching the popover dismissal semantics.
   // --------------------------------------------------------------------
 
   function setupDismiss() {
     // 1. Esc — works while the island holds OnDemand keyboard.
     document.addEventListener("keydown", function (event) {
       if (event.key === "Escape") collapse("esc");
-    });
-
-    // 2. Pointer leaving the island surface (150ms grace; re-enter cancels).
-    document.body.addEventListener("pointerleave", function () {
-      if (state !== "open" && state !== "opening") return;
-      if (pointerTimer) clearTimeout(pointerTimer);
-      pointerTimer = setTimeout(function () {
-        pointerTimer = null;
-        collapse("pointer-leave");
-      }, POINTER_GRACE_MS);
-    });
-    document.body.addEventListener("pointerenter", function () {
-      if (pointerTimer) { clearTimeout(pointerTimer); pointerTimer = null; }
     });
 
     // Track in-surface presses: the Wayland input region means a pointerdown
@@ -780,13 +780,23 @@
       lastInsidePointerAt = Date.now();
     }, true);
 
-    // 3. Click outside = keyboard loss while expanded (island-blur from the
-    //    GTK is-active hook), with the two suppression windows from the
-    //    feedback-round-2 diagnosis.
+    // 2. Click outside = keyboard loss while expanded (island-blur from the
+    //    GTK is-active hook). Suppression, strongest signal first:
+    //    (a) the pointer is still over the surface rectangle — :hover on
+    //        <body> means the compositor still routes the cursor to us,
+    //        so the blur can only be GTK focus churn, never a real
+    //        outside click (a real one moves the cursor out first, which
+    //        clears :hover before the focus change lands);
+    //    (b) within the expand-settle window (ADR-9 keyboard bounce);
+    //    (c) within the in-surface-pointerdown window (focus churn).
     var tauri = window.__TAURI__;
     if (tauri && tauri.event && typeof tauri.event.listen === "function") {
       tauri.event.listen("island-blur", function () {
         if (state !== "open" && state !== "opening") return;
+        if (bodyEl.matches && bodyEl.matches(":hover")) {
+          probe("island-blur suppressed pointer-inside");
+          return;
+        }
         var now = Date.now();
         if (now - expandedAt < BLUR_GRACE_AFTER_EXPAND_MS) {
           probe("island-blur suppressed expand-grace (" + (now - expandedAt) + "ms)");
@@ -801,8 +811,9 @@
     }
   }
 
-  // Close button (feedback round 2): a visible header affordance for the
-  // dismiss that used to be Esc/pointer-leave/click-outside only.
+  // Close button (feedback round 2): a visible header affordance alongside
+  // Esc and click-outside; since round 4 it is one of exactly three
+  // dismiss entries.
   function setupCloseButton() {
     var button = document.getElementById("panel-close");
     if (!button) return;

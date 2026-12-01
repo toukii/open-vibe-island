@@ -369,11 +369,11 @@ body[data-island="closed"] .panel-surface {
   color: var(--paper);
 }
 
-/* Close button (feedback round 2): the dismiss entries (Esc / pointer-leave
-   / click-outside, ADR-8) are all invisible, and the faint right-aligned
-   header content read as "a too-light close button that does nothing".
-   Real button, paper at 62% (feedback floor: >=60%), 32x32 hit area, hover
-   and pressed states. */
+/* Close button (feedback round 2): the then-dismiss entries (Esc /
+   click-outside, ADR-8 — pointer-leave was removed in round 4) are all
+   invisible, and the faint right-aligned header content read as "a too-light
+   close button that does nothing". Real button, paper at 62% (feedback
+   floor: >=60%), 32x32 hit area, hover and pressed states. */
 .panel-close {
   flex: none;
   box-sizing: border-box;
@@ -512,7 +512,10 @@ body[data-island="closed"] .panel-surface {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 10px 16px 4px;
+  /* Compact (feedback round 4): the list must read as one continuous
+     surface — the tall transparent bands between sections were dead mouse
+     zones. 7px above / 3px below, aligned with the 16px row gutter. */
+  padding: 7px 16px 3px;
 }
 
 .section-dot {
@@ -552,11 +555,19 @@ body[data-island="closed"] .panel-surface {
  * Nothing may widen the panel or wrap: every flex child is min-width:0 with
  * overflow hidden. The agent badge was dropped as the dispensable third
  * element (agent identity stays in the title and the dot/section tint).
+ *
+ * Feedback round 4: rows are FULL-BLEED. The old 8px margin gutters were
+ * dead mouse zones — the hover highlight and the clickable affordance
+ * stopped at the row box, so traversing the list meant crossing strips
+ * where "there is nothing to click". The gutter now lives INSIDE the row
+ * (16px padding, text alignment unchanged at 16px), rows sit flush with
+ * no vertical margin, and the hover hotzone covers the entire panel
+ * width and the full row height — no seam for the cursor to fall into.
  * ------------------------------------------------------------------------- */
 
 .row {
-  margin: 0 8px;
-  padding: 5px 8px;
+  margin: 0;
+  padding: 5px 16px;
   border-radius: 8px;
   transition: background-color 0.12s ease-out;
   /* Rows are jump targets (feedback round 3): clickable affordance. */
