@@ -372,3 +372,32 @@ Codex 阻断路径只接了协议位与 golden，真机验证按计划放 S6。
 不变式 `0.06 ≤ 0.18` 双向成立、行通栏/分区头紧凑、row DOM 跨快照复用）；
 `node --check` + `cargo test -p oi-app` + 重建后真机注入 permission-request
 渲染见 ui-render。真机点击链路（展开/收起/跨行移动鼠标）留用户验收。
+
+### 反馈修复轮 3A：锁屏隐藏（2026-12-01，P0 隐私修复）
+
+layer-shell 的 `overlay` 层级可能盖在锁屏界面上，不能依赖 z-order 保护会话
+内容。`oi-app` 新增 `oi-lock-watcher` 线程，隐藏整个 layer surface：
+
+- **主通道**：启动时从 `XDG_SESSION_ID` 取 session id；缺失时只执行一次
+  `loginctl list-sessions --no-legend`，按当前 uid 优先选择图形 seat。之后每
+  2s 执行 `loginctl show-session <id> -p LockedHint --value`，`yes` 表示锁定。
+- **备用通道**：同一个 2s 周期直接扫 `/proc/<pid>/comm`，精确匹配
+  `hyprlock` / `swaylock` / `gtklock` / `waylock` / `i3lock` / `xlock`，不 fork
+  `pgrep`。两个信号是 OR 关系；hint 清除且锁屏进程消失才恢复。loginctl 在已报
+  `yes` 后若瞬时读失败，保持隐藏（fail closed）。
+- **幂等与重绘**：首次检查在初始 `window.show()` 之前，避免已锁定时启动仍漏
+  一帧；之后只有 locked 状态变化才调度 GTK `hide()` / `show()`。隐藏期间
+  `session-snapshot` 不再 emit，恢复并完成 `show()` 后立即重推最新 reducer
+  快照。状态切换日志为 `session locked → hiding island` /
+  `session unlocked → restoring island`。
+
+真机验证（session 2）：直接调用 logind 的
+`org.freedesktop.login1.Session.SetLockedHint(true)` 后，`loginctl show-session 2
+-p LockedHint --value` 返回 `yes`，一个轮询周期内 `hyprctl layers` 中
+`namespace: open-island` 从 1 变 0；设回 `false` 后从 0 恢复 1，日志出现一对
+锁定/恢复 probe，恢复后出现新的 `ui-render`。另以 comm 恰为 `hyprlock` 的临时
+进程验证备用通道：LockedHint 保持 `no` 时仍隐藏，进程退出后恢复。
+
+注意：本机没有响应 `Session.Lock` 的锁屏客户端，因此 `loginctl lock-session 2`
+虽 exit 0，但**不会自行把 LockedHint 置 yes**（它只是通知会话锁屏）；真机测试须
+直接调用 `SetLockedHint`，对象路径为 `/org/freedesktop/login1/session/_32`。

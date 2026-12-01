@@ -21,6 +21,7 @@
 //! fresh without new events (the reference drives the same refresh with a
 //! 30 s `TimelineView`).
 
+use crate::lock_watcher::SessionLockState;
 use crate::snapshot::{build_snapshot, GridTickets, SessionDirectory};
 use oi_core::bridge::{BridgeActions, BridgeCore, ClientId};
 use oi_core::events::Timestamp;
@@ -51,6 +52,7 @@ pub struct BridgeHost {
     core: Mutex<BridgeCore>,
     tickets: Mutex<GridTickets>,
     clients: Mutex<HashMap<u64, Arc<Mutex<ClientStream>>>>,
+    lock_state: SessionLockState,
 }
 
 impl BridgeHost {
@@ -93,7 +95,11 @@ impl BridgeHost {
 /// Starts the daemon + the 30 s age-refresh ticker. Never panics: a bind
 /// failure (stale socket held by a live second instance, permission trouble)
 /// degrades to "no live data" and logs; the pill still renders.
-pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
+pub fn start(
+    app: AppHandle,
+    socket_path: std::path::PathBuf,
+    lock_state: SessionLockState,
+) {
     // Bind eagerly so startup races (two instances) surface immediately in
     // the log before the accept loop is handed to the background task.
     let listener = match BridgeListener::bind(&socket_path) {
@@ -115,6 +121,7 @@ pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
         core: Mutex::new(BridgeCore::new()),
         tickets: Mutex::new(GridTickets::default()),
         clients: Mutex::new(HashMap::new()),
+        lock_state,
     });
     // Managed handle: the S4 approval buttons inject resolvePermission
     // commands into the same core the socket loop drives (Swift: AppModel is
@@ -227,6 +234,16 @@ pub fn submit_ui_command(app: &AppHandle, command: BridgeCommand) {
     };
     dispatch_actions(host, &actions);
     push_snapshot(app, host);
+}
+
+/// Re-publishes the latest reducer state after the lock watcher restores the
+/// surface. No-op when the daemon failed to bind or the session re-locked
+/// between scheduling and execution.
+pub fn refresh_snapshot(app: &AppHandle) {
+    let Some(state) = app.try_state::<BridgeHandle>() else {
+        return;
+    };
+    push_snapshot(app, &state.0);
 }
 
 /// Per-client read loop: decode command envelopes, drive the core, write the
@@ -419,6 +436,9 @@ fn dispatch_actions(host: &BridgeHost, actions: &BridgeActions) {
 /// webview. Cheap (a handful of sessions) and idempotent. Also refreshes the
 /// session directory (id → jump target) the row-click jump command reads.
 fn push_snapshot(app: &AppHandle, host: &BridgeHost) {
+    if host.lock_state.is_locked() {
+        return;
+    }
     let (snapshot, jump_targets) = {
         let core = host.core.lock().expect("bridge core mutex poisoned");
         let mut tickets = host.tickets.lock().expect("tickets mutex poisoned");

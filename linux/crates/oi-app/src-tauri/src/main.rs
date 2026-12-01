@@ -21,6 +21,7 @@ use tauri::{Emitter, Manager};
 
 mod bridge_daemon;
 mod jump;
+mod lock_watcher;
 mod platform;
 mod snapshot;
 
@@ -74,17 +75,21 @@ fn main() {
 
             // Shown only after the surface is fully configured, so the user
             // never sees an unpositioned flash (the GTK window was kept
-            // unrealized until now, which layer-shell init requires).
-            window.show()?;
+            // unrealized until now, which layer-shell init requires). The lock
+            // watcher performs an initial synchronous check: a launch while
+            // locked stays hidden instead of leaking even one frame.
+            let lock_state = lock_watcher::start(app.handle().clone(), window.clone())?;
 
             // Embedded bridge daemon: hooks connect to
             // $XDG_RUNTIME_DIR/open-island/bridge.sock (OPEN_ISLAND_SOCKET_PATH
             // override respected), events flow into the reducer, snapshots are
-            // pushed to the webview.
+            // pushed to the webview. While locked, snapshot emission pauses;
+            // the watcher re-pushes the latest state after restoring.
             let app_handle = app.handle().clone();
             bridge_daemon::start(
                 app_handle,
                 oi_core::transport::BridgeSocketLocation::current().path().to_path_buf(),
+                lock_state,
             );
 
             Ok(())
