@@ -9,6 +9,8 @@
 //!   0 with no stdout (a one-line note goes to stderr).
 //! - `OPEN_ISLAND_SKIP_HOOKS=1` (legacy `VIBE_ISLAND_SKIP=1`) delegates the
 //!   child run away from Open Island entirely.
+//! - `OPEN_ISLAND_HOOK_TIMEOUT_SECS` caps the wait tier downward (ops/test
+//!   seam for fail-open drills); it can never extend a tier.
 
 use oi_core::payloads::{
     ClaudeHookOutput, ClaudeHookPayload, CodexHookOutput, CodexHookPayload, OpenCodeHookPayload,
@@ -16,6 +18,25 @@ use oi_core::payloads::{
 use oi_core::transport::{BridgeCommand, BridgeCommandClient, BridgeResponse, write_fd_ignoring_errors};
 use std::io::Read;
 use std::time::Duration;
+
+/// Operator/test override for the hook-side blocking wait
+/// (`OPEN_ISLAND_HOOK_TIMEOUT_SECS`). It can only SHORTEN the payload's
+/// timeout tier — fail-open fires earlier, never later — so an operator (or a
+/// real-machine fail-open drill) can cap the 24 h Claude PermissionRequest
+/// park without being able to weaken the never-wedge-the-agent guarantee.
+const TIMEOUT_OVERRIDE_ENV: &str = "OPEN_ISLAND_HOOK_TIMEOUT_SECS";
+
+/// `min(payload tier, env override)`: the override caps the tier downward.
+fn effective_timeout_secs(payload_tier_secs: u64) -> u64 {
+    match std::env::var(TIMEOUT_OVERRIDE_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+    {
+        Some(override_secs) => payload_tier_secs.min(override_secs),
+        None => payload_tier_secs,
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum HookSource {
@@ -106,8 +127,9 @@ fn run() {
                 payload.terminal_app =
                     oi_core::payloads::claude::infer_terminal_app(&environment);
             }
-            let timeout =
-                Duration::from_secs(payload.client_timeout_secs());
+            let timeout = Duration::from_secs(effective_timeout_secs(
+                payload.client_timeout_secs(),
+            ));
             match client.send(BridgeCommand::ProcessCodexHook(payload), timeout) {
                 Ok(response) => write_family_output(&response, OutputFamily::Codex),
                 Err(error) => {
@@ -123,7 +145,9 @@ fn run() {
                 log_stderr("could not decode opencode hook payload");
                 return;
             };
-            let timeout = Duration::from_secs(payload.client_timeout_secs());
+            let timeout = Duration::from_secs(effective_timeout_secs(
+                payload.client_timeout_secs(),
+            ));
             match client.send(BridgeCommand::ProcessOpenCodeHook(payload), timeout) {
                 Ok(_) => Ok(()),
                 Err(error) => {
@@ -145,7 +169,9 @@ fn run() {
                     oi_core::payloads::claude::infer_terminal_app(&environment);
             }
             payload.hook_source = Some(source.raw_source_string().to_string());
-            let timeout = Duration::from_secs(payload.client_timeout_secs());
+            let timeout = Duration::from_secs(effective_timeout_secs(
+                payload.client_timeout_secs(),
+            ));
             match client.send(BridgeCommand::ProcessClaudeHook(payload), timeout) {
                 Ok(response) => write_family_output(&response, OutputFamily::Claude),
                 Err(error) => {
@@ -270,5 +296,29 @@ mod tests {
         assert_eq!(HookTimeouts::DEFAULT_SECS, 45);
         assert_eq!(HookTimeouts::CODEX_INTERACTIVE_SECS, 60 * 60);
         assert_eq!(HookTimeouts::CLAUDE_INTERACTIVE_SECS, 24 * 60 * 60);
+    }
+
+    #[test]
+    fn timeout_override_caps_tiers_downward_only() {
+        // No override: the payload tier stands.
+        std::env::remove_var(TIMEOUT_OVERRIDE_ENV);
+        assert_eq!(effective_timeout_secs(45), 45);
+        assert_eq!(effective_timeout_secs(24 * 60 * 60), 24 * 60 * 60);
+
+        // Override shortens whatever tier is in play.
+        std::env::set_var(TIMEOUT_OVERRIDE_ENV, "2");
+        assert_eq!(effective_timeout_secs(45), 2);
+        assert_eq!(effective_timeout_secs(24 * 60 * 60), 2);
+
+        // An override ABOVE the tier never extends it (fail-open guarantee).
+        std::env::set_var(TIMEOUT_OVERRIDE_ENV, "999999");
+        assert_eq!(effective_timeout_secs(45), 45);
+
+        // Garbage / zero values are ignored.
+        std::env::set_var(TIMEOUT_OVERRIDE_ENV, "not-a-number");
+        assert_eq!(effective_timeout_secs(45), 45);
+        std::env::set_var(TIMEOUT_OVERRIDE_ENV, "0");
+        assert_eq!(effective_timeout_secs(45), 45);
+        std::env::remove_var(TIMEOUT_OVERRIDE_ENV);
     }
 }
