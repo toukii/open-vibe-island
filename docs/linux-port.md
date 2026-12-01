@@ -272,3 +272,23 @@ LEFT+RIGHT 拉满宽的方案继续成立）。
 - input region 实际命中区（透明区点击是否穿透到下层窗口）待人工验证；
 - scale≠1 / 多显示器 margin 重算（R9，S7）；退化模式 z 序（R8）；
 - release 构建、打包与 RSS 复测（S7）。
+
+### 反馈修复轮（2026-12-01，用户真机试用反馈）
+
+**ADR-9：展开首击被误判「点击外部」**
+- 现象：用户反馈「关闭按钮不能点击」。排查：①面板原本就没有关闭按钮
+  （对齐 mac 收起交互）；②input region 非元凶（展开态矩形 (0,0,520,121)
+  完整盖住头部，日志实证）；③真凶是 OnDemand 键盘在展开 settle 时的焦点
+  抖动 → island-blur → `panel closed reason=click-outside`，面板内第一次
+  点击被当成「点击外部」。
+- 修复：头部新增真关闭按钮（纸色 62%、32×32 热区）+ island-blur 双宽限
+  抑制（展开 settle 后 900ms、面板内 pointerdown 后 400ms 内忽略 blur）。
+
+**反馈 1：窄岛** — surface 520→420、收起药丸 340→240（morph 参数、
+input region、SVG 画布同步）；会话行改两行（点+标题 / 摘要+右对齐 age），
+全部 ellipsis 截断，徽标列移除。
+
+**反馈 3：行点击跳转（S6 前置窄版）** — jump.rs 纯函数匹配器：
+①title 含 workspace/workdir basename ②class 含 terminalApp
+③pid∈TTY 进程集；命中 focuswindow+focusworkspace，未命中岛内 2s toast。
+7 fixture 用例 + 真机 hyprctl 测试，15/15 绿。
