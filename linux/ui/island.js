@@ -87,6 +87,7 @@
   // a probe line as evidence.
   var BLUR_GRACE_AFTER_EXPAND_MS = 900;
   var BLUR_GRACE_INSIDE_CLICK_MS = 400;
+  var POINTER_LEAVE_GRACE_MS = 300;
 
   // --------------------------------------------------------------------
   // Elements + state
@@ -126,6 +127,37 @@
   // Last compositor bounds actually requested. Identical snapshots must not
   // remap the Wayland input region or churn GTK keyboard focus.
   var lastPushedBounds = null;
+  var pointerLeaveTimer = null;
+
+  function cancelPointerLeave() {
+    if (pointerLeaveTimer !== null) {
+      clearTimeout(pointerLeaveTimer);
+      pointerLeaveTimer = null;
+    }
+  }
+
+  function hasPendingApprovalCard() {
+    return (lastSnapshot && lastSnapshot.listSessions || []).some(function (session) {
+      return Boolean(session.approval);
+    });
+  }
+
+  function pointerLeaveAllowed() {
+    return state === "open" && surfaceMode === "list" && !hasPendingApprovalCard();
+  }
+
+  function setupPointerLeave() {
+    panelSurfaceEl.addEventListener("pointerenter", cancelPointerLeave);
+    panelSurfaceEl.addEventListener("pointerleave", function () {
+      if (!pointerLeaveAllowed()) return;
+      cancelPointerLeave();
+      probe("pointer-leave grace=300ms");
+      pointerLeaveTimer = setTimeout(function () {
+        pointerLeaveTimer = null;
+        if (pointerLeaveAllowed()) collapse("pointer-leave");
+      }, POINTER_LEAVE_GRACE_MS);
+    });
+  }
 
   function setBodyState(next) {
     state = next;
@@ -718,6 +750,7 @@
   function expand(reason, mode) {
     if (state === "open" || state === "opening") return;
 
+    cancelPointerLeave();
     var completion = mode === "completion";
     setSurfaceMode(completion ? "completion" : "list");
     if (!completion) {
@@ -766,6 +799,7 @@
   function collapse(reason) {
     if (state === "closed" || state === "closing") return;
 
+    cancelPointerLeave();
     var closingSurface = surfaceMode;
     setBodyState("closing");
     var from = currentRect();
@@ -907,15 +941,9 @@
   }
 
   // --------------------------------------------------------------------
-  // Dismiss entries (ADR-8, amended feedback round 4)
-  //
-  // Exactly two implicit entries remain — Esc and click-outside — plus the
-  // visible header close button. The old "pointer leaving the island"
-  // entry (150ms grace) was removed: crossing the session list, including
-  // the transparent bands around section headers, must never fold the
-  // island, and a cursor resting anywhere on the surface must keep it
-  // open. A successful row jump still collapses ("jump"): the focus moved
-  // to the terminal, matching the popover dismissal semantics.
+  // Dismiss entries (ADR-8, final two-round user decision): Esc, click outside,
+  // the close button, and pointer-leave after 300ms. The last entry is armed
+  // only after the list settles; completion cards keep their own hover rule.
   // --------------------------------------------------------------------
 
   function setupDismiss() {
@@ -989,6 +1017,7 @@
     setSurfaceMode("list");
     setBodyState("closed");
     setupDismiss();
+    setupPointerLeave();
     setupCloseButton();
     setupRowJump();
 

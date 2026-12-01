@@ -25,6 +25,29 @@ class Element {
     this._text = "";
     this._innerHTML = "";
     this.offsetHeight = 0;
+    this.clientWidth = 0;
+    this.scrollWidth = 0;
+    this.classList = {
+      add: (...names) => {
+        const values = new Set(this.className.split(/\s+/).filter(Boolean));
+        names.forEach((name) => values.add(name));
+        this.className = Array.from(values).join(" ");
+      },
+      remove: (...names) => {
+        const removed = new Set(names);
+        this.className = this.className.split(/\s+/).filter((name) => name && !removed.has(name)).join(" ");
+      },
+      toggle: (name, force) => {
+        const present = this.classList.contains(name);
+        if (force === false || (force === undefined && present)) {
+          this.classList.remove(name);
+          return false;
+        }
+        this.classList.add(name);
+        return true;
+      },
+      contains: (name) => this.className.split(/\s+/).includes(name),
+    };
   }
 
   setAttribute(name, value) {
@@ -38,6 +61,40 @@ class Element {
     const attribute = this.attributes.find((item) => item.name === name);
     return attribute ? attribute.value : null;
   }
+
+  get className() { return this.getAttribute("class") || ""; }
+  set className(value) { this.setAttribute("class", value); }
+  get childNodes() { return this.children; }
+
+  removeAttribute(name) {
+    this.attributes = this.attributes.filter((attribute) => attribute.name !== name);
+  }
+
+  insertBefore(child, current) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const index = current ? this.children.indexOf(current) : this.children.length;
+    child.parentNode = this;
+    this.children.splice(index < 0 ? this.children.length : index, 0, child);
+    return child;
+  }
+
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    if (index >= 0) this.children.splice(index, 1);
+    child.parentNode = null;
+    return child;
+  }
+
+  closest(selector) {
+    let node = this;
+    while (node) {
+      if (node.tagName !== "#TEXT" && matchesSelector(node, selector)) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  matches(selector) { return matchesSelector(this, selector); }
 
   appendChild(child) {
     child.parentNode = this;
@@ -149,6 +206,15 @@ class Document {
       this.elements[id] = element;
     });
     this.body = new Element("body");
+    this.listeners = Object.create(null);
+  }
+
+  addEventListener(type, listener) {
+    (this.listeners[type] ||= []).push(listener);
+  }
+
+  dispatchEvent(event) {
+    (this.listeners[event.type] || []).forEach((listener) => listener(event));
   }
 
   getElementById(id) { return this.elements[id] || null; }

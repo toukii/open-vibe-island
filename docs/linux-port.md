@@ -228,24 +228,22 @@ LEFT+RIGHT 拉满宽的方案继续成立）。
   后不再续排、不再回调。morph retarget/取消（如展开中途收起）依赖它，
   否则旧动画器继续写 path，与新动画器双写竞态。
 
-### ADR-8：收起入口（Esc / 点击外部 = 键盘丢失 / 关闭按钮）
+### ADR-8：收起入口（Esc / 指针离开 / 点击外部 / 关闭按钮）
 
-**决定**（反馈轮 4 修订：移除「指针离开」入口）：三个收起入口，全部收敛到
+**最终决定（两轮用户反馈后的明确修订）**：展开列表保留四个用户入口，全部收敛到
 同一 collapse 路径——
 1. **Esc** keydown：展开态 surface 持 OnDemand keyboard，webview 收得到 key；
-2. **点击外部**：展开态 OnDemand keyboard 下，第一次外部点击必然把合成器
-   焦点移走 → GTK `is-active` 翻 false → Rust 发 `island-blur` 事件 →
-   webview collapse。这是 Linux 上「点击外部关闭」的等价信号：mac 用
-   NSPanel 的 resign-key 观察，Wayland layer-shell 没有对应回调，借
-   keyboard-focus 语义翻译；
-3. **头部关闭按钮**（反馈轮 2 新增的可见入口）。
+2. **指针离开**：仅在展开列表 settle 后启用，离开 300ms 收起，100ms 内回入会取消
+   pending timer；完成卡和待审批卡不套用此计时器；
+3. **点击外部**：展开态 OnDemand keyboard 下，外部点击使 GTK `is-active` 翻 false →
+   Rust 发 `island-blur` → webview collapse；
+4. **头部关闭按钮**（反馈轮 2 新增的可见入口）。
 
-另有第 4 条**非用户入口**：行点击跳转成功后自动收起（reason=jump，焦点已
-移去终端，对齐 mac popover 语义）。
-
-指针离开岛面（150ms 宽限，原第 2 条）**已移除**（反馈轮 4）：用户明确要求
-鼠标在岛面/会话列表上移动（行间隙也不例外）时岛绝不收起——扫过即收是负
-体验；指针自由度归鼠标，「想收」归点击外部/Esc/关闭按钮。
+另有第 5 条**非用户入口**：行点击跳转成功后自动收起（reason=jump，焦点已移去终端）。
+早期行间隙重建和 hover 闪烁曾导致误收，反馈轮 4 因而移除 pointer-leave；这些根因已由
+原地 row reconciliation、完整 input region 和 blur 抑制修复。用户随后明确要求恢复
+「离开即收」，故以 300ms 宽限重新启用。这是两轮相反反馈后的最终产品决定，不再沿用
+此前「指针离开永不收起」的规则。
 
 ### Sprint 3 验证记录（真机：Hyprland 0.56.2，2026-12-01）
 
@@ -538,3 +536,16 @@ fork 使用 `$XDG_RUNTIME_DIR/open-island/bridge.sock`（fallback `/run/user/<ui
 Codex 真机审批及 Codex rollout 重启恢复待登录后补。MVP 六项主链路已实现，Claude /
 OpenCode 与 Ghostty 主路径可验收，但完整三 agent 真机矩阵尚差上述项目。按任务要求
 未创建 `linux-v0.1.0` tag。
+
+---
+
+## 后续反馈：恢复展开列表 pointer-leave（2026-12-02）
+
+用户明确要求恢复「鼠标离开展开岛 → 自动收起回药丸」。`panel-surface` 新增
+pointerenter/pointerleave 配对，离开计时 300ms；回入、展开重入及其他收起入口都会取消
+pending timer，展开 settle 前不启用。完成卡继续使用自己的 pointerenter 提前收规则，
+待审批卡不套用离开计时器；点击外部、Esc、✕ 和 jump 收起路径未改。
+
+无头 DOM shim + fake clock 覆盖：划出 299ms 不收、300ms 以 `reason=pointer-leave`
+收起；划出 100ms 回入后不再收；展开中不收；完成卡/待审批卡不受影响。连同既有完成卡
+测试共 12/12 通过，前端脚本 `node --check` 通过。真机 rebuild/restart 后保持运行。
