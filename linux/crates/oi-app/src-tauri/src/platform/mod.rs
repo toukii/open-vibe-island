@@ -7,14 +7,53 @@
 
 pub mod layer_shell;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::WebviewWindow;
+
+/// Whether the island is currently expanded (OnDemand keyboard holder).
+/// Shared between the setup-time `is-active` hook and the
+/// `set_island_bounds` command; both run on the GTK main thread, a relaxed
+/// atomic is only used to dodge `!Send` GTK types in stored closures.
+#[derive(Clone, Default)]
+pub struct SurfaceState {
+    expanded: Arc<AtomicBool>,
+}
+
+impl SurfaceState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
 /// Attach the main window to the compositor's overlay layer, anchored to
-/// the top edge, horizontally centered.
+/// the top edge, horizontally centered, permanently at the opened island
+/// size (ADR-6), with the collapsed pill as the initial hit target.
 ///
 /// Returns `false` when wlr-layer-shell is unsupported by the compositor or
 /// the GTK window could not be converted into a layer surface; the caller is
 /// expected to fall back to [`apply_degraded_top_center`].
-pub fn apply_layer_shell(window: &tauri::WebviewWindow) -> bool {
-    layer_shell::attach_top_center_overlay(window)
+pub fn apply_layer_shell(
+    window: &WebviewWindow,
+    state: SurfaceState,
+    on_keyboard_lost: impl Fn() + 'static,
+) -> bool {
+    layer_shell::attach_top_center_overlay(window, state.expanded, on_keyboard_lost)
+}
+
+/// Applies one island state from the webview: keyboard mode (None ↔
+/// OnDemand) plus the input region (pill rect ↔ expanded island rect).
+/// Bounds are logical pixels relative to the surface, measured by the UI.
+///
+/// GTK calls must land on the main thread, so this is invoked through
+/// `run_on_main_thread` from the Tauri command.
+pub fn apply_island_state(window: &WebviewWindow, state: &SurfaceState, expanded: bool, bounds: layer_shell::Bounds) {
+    state
+        .expanded
+        .store(expanded, Ordering::Relaxed);
+    if let Ok(gtk_window) = window.gtk_window() {
+        layer_shell::apply_island_state(&gtk_window, expanded, bounds);
+    }
 }
 
 /// Fallback A (build-plan §1.3): a plain always-on-top, borderless,
@@ -25,6 +64,6 @@ pub fn apply_layer_shell(window: &tauri::WebviewWindow) -> bool {
 /// - the window can take focus,
 /// - cross-workspace pinning relies on a Hyprland windowrule (see
 ///   `linux/README.md`); `set_always_on_top` alone covers most cases.
-pub fn apply_degraded_top_center(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub fn apply_degraded_top_center(window: &WebviewWindow) -> tauri::Result<()> {
     layer_shell::apply_degraded_top_center(window)
 }

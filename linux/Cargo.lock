@@ -2280,6 +2280,7 @@ dependencies = [
 name = "oi-app"
 version = "0.1.0"
 dependencies = [
+ "cairo-rs",
  "gdk",
  "gtk",
  "gtk-layer-shell",

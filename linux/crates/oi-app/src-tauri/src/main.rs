@@ -1,9 +1,9 @@
-//! Open Island Linux shell — S2: live data-driven collapsed pill.
+//! Open Island Linux shell — S3: pill ↔ expanded island.
 //!
-//! Renders the collapsed pill as a wlr-layer-shell overlay surface on the
-//! compositor's overlay layer (top edge, horizontally centered, keyboard
-//! inert). Fallback A — a plain always-on-top floating window — engages on
-//! `--degraded-layer` or when layer-shell init fails.
+//! One fixed layer surface (opened island size, ADR-6) renders two
+//! cross-fading shapes: the collapsed pill (S2) and the expanded session
+//! list (S3). Fallback A — a plain always-on-top floating window — engages
+//! on `--degraded-layer` or when layer-shell init fails.
 //!
 //! Data path (S2): the app embeds the bridge daemon (see `bridge_daemon`),
 //! reducer state lives in `oi_core::BridgeCore`, and the webview receives
@@ -15,7 +15,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::Manager;
+use platform::SurfaceState;
+use tauri::{Emitter, Manager};
 
 mod bridge_daemon;
 mod platform;
@@ -23,24 +24,42 @@ mod snapshot;
 
 const DEGRADED_FLAG: &str = "--degraded-layer";
 
+/// Emitted when the surface loses compositor keyboard focus while expanded
+/// (GTK `is-active` → false). The webview treats it as "click outside the
+/// island" and collapses (ADR-8).
+const ISLAND_BLUR_EVENT: &str = "island-blur";
+
 fn main() {
     let forced_degraded = std::env::args().any(|arg| arg == DEGRADED_FLAG);
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![ui_probe])
+        .invoke_handler(tauri::generate_handler![ui_probe, set_island_bounds])
         .setup(move |app| {
             let window = app
                 .get_webview_window("main")
                 .expect("main window must exist in tauri.conf.json");
 
+            let surface = SurfaceState::new();
+            app.manage(surface.clone());
+
             if forced_degraded {
                 platform::apply_degraded_top_center(&window)?;
                 eprintln!("[open-island] degraded floating-window mode (--degraded-layer)");
-            } else if platform::apply_layer_shell(&window) {
-                eprintln!("[open-island] layer-shell overlay mode");
             } else {
-                platform::apply_degraded_top_center(&window)?;
-                eprintln!("[open-island] layer-shell unavailable — degraded fallback engaged");
+                let app_handle = app.handle().clone();
+                let attached = platform::apply_layer_shell(&window, surface.clone(), move || {
+                    if let Err(error) = app_handle.emit(ISLAND_BLUR_EVENT, ()) {
+                        eprintln!("[open-island] island-blur emit failed: {error}");
+                    } else {
+                        eprintln!("[open-island] island keyboard lost while expanded → island-blur");
+                    }
+                });
+                if attached {
+                    eprintln!("[open-island] layer-shell overlay mode");
+                } else {
+                    platform::apply_degraded_top_center(&window)?;
+                    eprintln!("[open-island] layer-shell unavailable — degraded fallback engaged");
+                }
             }
 
             // Shown only after the surface is fully configured, so the user
@@ -70,4 +89,31 @@ fn main() {
 #[tauri::command]
 fn ui_probe(summary: String) {
     eprintln!("[open-island] ui-render {summary}");
+}
+
+/// The webview owns the visible island geometry (it measures the session
+/// list); the surface owns the compositor state. Called on every expand,
+/// collapse and auto-height change with the TARGET rect (logical pixels,
+/// surface-relative): keyboard mode None ↔ OnDemand, input region pill ↔
+/// island. GTK work is funneled onto the main thread.
+#[tauri::command]
+fn set_island_bounds(
+    window: tauri::WebviewWindow,
+    state: tauri::State<SurfaceState>,
+    expanded: bool,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
+    let bounds = platform::layer_shell::Bounds { x, y, width, height };
+    eprintln!(
+        "[open-island] island bounds expanded={expanded} rect={}x{} at ({x},{y})",
+        bounds.width, bounds.height
+    );
+    let window_for_main = window.clone();
+    let state = state.inner().clone();
+    let _ = window.run_on_main_thread(move || {
+        platform::apply_island_state(&window_for_main, &state, expanded, bounds);
+    });
 }

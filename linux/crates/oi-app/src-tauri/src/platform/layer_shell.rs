@@ -5,6 +5,17 @@
 //! `gtk-layer-shell-0`) applied to the `GtkWindow` owned by Tauri's
 //! WebviewWindow. The community `tauri-plugin-layer-shell` was skipped in
 //! favor of ~60 lines of glue we control (build-plan §1.3 "手动绑定").
+//!
+//! S3 window strategy (ADR-6): the surface is permanently the OPENED island
+//! size — the mac panel does the same ("window never resizes", macOS
+//! `OverlayPanelController.panelSize`). The collapsed pill and the opened
+//! island are two cross-fading shapes inside this one surface, and the
+//! Wayland input region tracks whichever shape is visible, so the
+//! transparent remainder stays click-through (keeps S0's rejection of a
+//! full-strip hit target). `gtk-layer-shell` has no size API on purpose:
+//! the layer surface follows the GtkWindow's default size, so sizing and
+//! the S0 "height 200 instead of 38" defect are fixed by pinning
+//! `set_default_size` + `resize` explicitly here.
 
 use gdk::prelude::MonitorExt;
 use gtk::prelude::*;
@@ -14,15 +25,39 @@ use tauri::WebviewWindow;
 /// `namespace: open-island` (S0 acceptance check).
 const NAMESPACE: &str = "open-island";
 
-/// Requested logical window width; single source of truth is
-/// `tauri.conf.json` `windows[0].width`. Keep the two in sync (S0 uses a
-/// constant; S2+ should derive it from the webview config at runtime).
-const WINDOW_LOGICAL_WIDTH: i32 = 340;
+/// Surface geometry, logical pixels. Must stay in sync with
+/// `tauri.conf.json` `windows[0]` and `ui/index.html` (the SVG canvas and
+/// the two content layers are laid out against these numbers).
+///
+/// 520 = mac `preferredTopBarOpenedPanelWidth`; 610 = 2 (vertical padding)
+/// + 36 (panel header) + 560 (session list AutoHeight cap) + 10 (footer)
+/// + 2, i.e. exactly the largest shape the island can take.
+const WINDOW_LOGICAL_WIDTH: i32 = 520;
+const WINDOW_LOGICAL_HEIGHT: i32 = 610;
+
+/// A logical-pixel rectangle for the input region.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
 
 /// Convert the Tauri window into a layer surface: overlay layer, anchored
 /// to the top edge, keyboard-inert, horizontally centered. Returns `false`
 /// (leaving the window untouched) if anything fails.
-pub fn attach_top_center_overlay(window: &WebviewWindow) -> bool {
+///
+/// `on_keyboard_lost` is invoked on the GTK main thread whenever the
+/// surface loses compositor keyboard focus while expanded — that is the
+/// Linux "click outside the island" signal (ADR-8): under
+/// `KeyboardMode::OnDemand` the island only holds keyboard between clicks,
+/// so the first outside click always moves focus away.
+pub fn attach_top_center_overlay(
+    window: &WebviewWindow,
+    expanded_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    on_keyboard_lost: impl Fn() + 'static,
+) -> bool {
     let Ok(gtk_window) = window.gtk_window() else {
         eprintln!("[open-island] failed to access the GTK window of the webview");
         return false;
@@ -47,8 +82,16 @@ pub fn attach_top_center_overlay(window: &WebviewWindow) -> bool {
     gtk_window.set_layer(Layer::Overlay);
     // Do not reserve screen space and ignore other surfaces' exclusive zones.
     gtk_window.set_exclusive_zone(-1);
-    // Never take keyboard focus (protocol default, made explicit for audit).
+    // Never take keyboard focus while collapsed (protocol default, made
+    // explicit for audit); flips to OnDemand while expanded (ADR-8).
     gtk_window.set_keyboard_mode(KeyboardMode::None);
+
+    // Pin the layer surface to the opened island size. The S0 spike relied
+    // on the Tauri config size alone and the compositor reported a 200px
+    // high surface (WebKit's natural height won); an explicit default size
+    // makes the surface exactly what we configured (ADR-6, S0 leftover).
+    gtk_window.set_default_size(WINDOW_LOGICAL_WIDTH, WINDOW_LOGICAL_HEIGHT);
+    gtk_window.resize(WINDOW_LOGICAL_WIDTH, WINDOW_LOGICAL_HEIGHT);
 
     // Horizontal centering — risk R2. zwlr-layer-shell has no center gravity:
     // anchoring only TOP pins the surface to the LEFT edge of the output.
@@ -61,7 +104,63 @@ pub fn attach_top_center_overlay(window: &WebviewWindow) -> bool {
     gtk_window.set_anchor(Edge::Top, true);
     gtk_window.set_layer_shell_margin(Edge::Left, top_center_left_margin(&gtk_window));
 
+    // The collapsed pill is the only hit target until the island expands.
+    apply_input_region(&gtk_window, collapsed_bounds());
+
+    // Click-outside detection (ADR-8): while expanded the surface holds
+    // OnDemand keyboard; a click anywhere else moves focus off us, GTK
+    // flips `is-active`, and the webview collapses.
+    gtk_window.connect_is_active_notify(move |gtk_window| {
+        let is_expanded = expanded_flag.load(std::sync::atomic::Ordering::Relaxed);
+        if is_expanded && !gtk_window.is_active() {
+            on_keyboard_lost();
+        }
+    });
+
+    eprintln!(
+        "[open-island] layer surface pinned to {WINDOW_LOGICAL_WIDTH}x{WINDOW_LOGICAL_HEIGHT}"
+    );
+
     true
+}
+
+/// Collapsed pill hit target: 340×38, horizontally centered in the surface
+/// (matches `ui/index.html` CLOSED_RECT / the old 340-wide surface).
+fn collapsed_bounds() -> Bounds {
+    let x = (WINDOW_LOGICAL_WIDTH - 340) / 2;
+    Bounds { x, y: 0, width: 340, height: 38 }
+}
+
+/// Replaces the Wayland input region with `bounds`. Transparent areas
+/// outside it are click-through: clicks land on the window/surface below,
+/// exactly like the pre-S3 340×38 surface behaved.
+pub fn apply_input_region(gtk_window: &gtk::ApplicationWindow, bounds: Bounds) {
+    // `input_shape_combine_region` ADDS to the existing shape; reset first
+    // so every update is a replacement, not an accumulation.
+    gtk_window.input_shape_combine_region(None);
+    let rect = cairo::RectangleInt::new(bounds.x, bounds.y, bounds.width, bounds.height);
+    let region = cairo::Region::create_rectangle(&rect);
+    gtk_window.input_shape_combine_region(Some(&region));
+}
+
+/// Keyboard mode + input region for one island state. Called from the
+/// `set_island_bounds` command, always on the GTK main thread.
+///
+/// - `expanded == true`: `KeyboardMode::OnDemand` so the webview can receive
+///   Esc (and so an outside click manifests as a keyboard loss, ADR-8);
+///   hit target = the expanded island rect.
+/// - `expanded == false`: back to `KeyboardMode::None`; hit target = pill.
+pub fn apply_island_state(
+    gtk_window: &gtk::ApplicationWindow,
+    expanded: bool,
+    bounds: Bounds,
+) {
+    gtk_window.set_keyboard_mode(if expanded {
+        KeyboardMode::OnDemand
+    } else {
+        KeyboardMode::None
+    });
+    apply_input_region(gtk_window, bounds);
 }
 
 /// `(output_logical_width - window_logical_width) / 2`, or 0 when the

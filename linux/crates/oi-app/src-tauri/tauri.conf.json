@@ -12,8 +12,8 @@
       {
         "label": "main",
         "title": "open-island",
-        "width": 340,
-        "height": 38,
+        "width": 520,
+        "height": 610,
         "visible": false,
         "decorations": false,
         "transparent": true,
