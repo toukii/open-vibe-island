@@ -329,6 +329,100 @@ pub fn uninstall_codex(codex_dir: &Path) -> Result<InstallReport, String> {
     })
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OpenCodeManifest {
+    original_plugin: Option<String>,
+}
+
+fn opencode_config_path(directory: &Path) -> PathBuf {
+    let opencode = directory.join("opencode.json");
+    if opencode.exists() {
+        opencode
+    } else {
+        let legacy = directory.join("config.json");
+        if legacy.exists() { legacy } else { opencode }
+    }
+}
+
+pub fn install_opencode(directory: &Path, source: &Path) -> Result<InstallReport, String> {
+    let plugin = std::fs::read_to_string(source)
+        .map_err(|error| format!("read plugin {} failed: {error}", source.display()))?;
+    let plugins_dir = directory.join("plugins");
+    let destination = plugins_dir.join("open-island.js");
+    let manifest_path = directory.join(".open-island-linux-opencode-manifest.json");
+    let previous = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|contents| serde_json::from_str::<OpenCodeManifest>(&contents).ok());
+    let original_plugin = match previous {
+        Some(manifest) => manifest.original_plugin,
+        None => std::fs::read_to_string(&destination).ok(),
+    };
+    let plugin_report = write_changed(&destination, plugin.as_bytes())?;
+
+    let config_path = opencode_config_path(directory);
+    let mut config = load_json(&config_path)?;
+    if !config.is_object() {
+        config = Value::Object(Map::new());
+    }
+    let reference = format!("file://{}", destination.display());
+    let root = config.as_object_mut().unwrap();
+    let mut plugins = root
+        .remove("plugin")
+        .and_then(|value| value.as_array().cloned())
+        .unwrap_or_default();
+    plugins.retain(|value| value.as_str() != Some(&reference));
+    plugins.push(Value::String(reference));
+    root.insert("plugin".into(), Value::Array(plugins));
+    let config_report = write_changed(&config_path, &serialized(&config)?)?;
+    let manifest = OpenCodeManifest { original_plugin };
+    let _ = write_changed(&manifest_path, &serialized(&serde_json::to_value(manifest).unwrap())?)?;
+    Ok(InstallReport {
+        changed: plugin_report.changed || config_report.changed,
+        backup: plugin_report.backup.or(config_report.backup),
+    })
+}
+
+pub fn uninstall_opencode(directory: &Path) -> Result<InstallReport, String> {
+    let manifest_path = directory.join(".open-island-linux-opencode-manifest.json");
+    let Ok(contents) = std::fs::read_to_string(&manifest_path) else {
+        return Ok(InstallReport::default());
+    };
+    let manifest: OpenCodeManifest = serde_json::from_str(&contents).map_err(|error| error.to_string())?;
+    let destination = directory.join("plugins/open-island.js");
+    let plugin_report = if let Some(original) = manifest.original_plugin {
+        write_changed(&destination, original.as_bytes())?
+    } else if destination.exists() {
+        let backup = directory.join("open-island.js.open-island-uninstall-backup");
+        std::fs::copy(&destination, &backup).map_err(|error| error.to_string())?;
+        std::fs::remove_file(&destination).map_err(|error| error.to_string())?;
+        InstallReport { changed: true, backup: Some(backup) }
+    } else {
+        InstallReport::default()
+    };
+
+    let config_path = opencode_config_path(directory);
+    let mut config = load_json(&config_path)?;
+    let reference = format!("file://{}", destination.display());
+    if let Some(root) = config.as_object_mut() {
+        let mut plugins = root
+            .remove("plugin")
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default();
+        plugins.retain(|value| value.as_str() != Some(&reference));
+        if plugins.is_empty() {
+            root.remove("plugin");
+        } else {
+            root.insert("plugin".into(), Value::Array(plugins));
+        }
+    }
+    let config_report = write_changed(&config_path, &serialized(&config)?)?;
+    std::fs::remove_file(&manifest_path).map_err(|error| error.to_string())?;
+    Ok(InstallReport {
+        changed: plugin_report.changed || config_report.changed,
+        backup: plugin_report.backup.or(config_report.backup),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +464,25 @@ mod tests {
         uninstall_codex(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), original);
         assert!(!dir.join("hooks.json").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opencode_install_is_idempotent_and_uninstall_restores_config() {
+        let dir = temp_dir("opencode");
+        let source = dir.join("source.js");
+        std::fs::write(&source, "export default { id: 'open-island' };\n").unwrap();
+        std::fs::write(dir.join("opencode.json"), "{\"update\":\"disable\"}\n").unwrap();
+        install_opencode(&dir, &source).unwrap();
+        let first = std::fs::read(dir.join("opencode.json")).unwrap();
+        assert!(!install_opencode(&dir, &source).unwrap().changed);
+        assert_eq!(first, std::fs::read(dir.join("opencode.json")).unwrap());
+        assert!(dir.join("plugins/open-island.js").exists());
+        uninstall_opencode(&dir).unwrap();
+        assert!(!dir.join("plugins/open-island.js").exists());
+        let config: Value = serde_json::from_slice(&std::fs::read(dir.join("opencode.json")).unwrap()).unwrap();
+        assert_eq!(config["update"], "disable");
+        assert!(config.get("plugin").is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

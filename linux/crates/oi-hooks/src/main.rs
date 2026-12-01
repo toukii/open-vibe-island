@@ -119,7 +119,7 @@ fn installer_value(arguments: &[String], key: &str) -> Option<String> {
 fn run_installer(arguments: &[String]) -> Result<(), String> {
     let install = arguments[0] == "install";
     let source = installer_value(arguments, "--source")
-        .ok_or_else(|| "installer requires --source claude|codex".to_string())?;
+        .ok_or_else(|| "installer requires --source claude|codex|opencode".to_string())?;
     let binary = match installer_value(arguments, "--hooks-binary") {
         Some(binary) => binary,
         None => std::env::current_exe().map_err(|error| error.to_string())?.to_string_lossy().into_owned(),
@@ -160,6 +160,19 @@ fn run_installer(arguments: &[String]) -> Result<(), String> {
                 oi_core::installers::uninstall_codex(&directory)
             }?;
             println!("codex {} changed={} backup={}", directory.display(), report.changed, report.backup.map(|path| path.display().to_string()).unwrap_or_else(|| "-".into()));
+        }
+        "opencode" => {
+            let directory = installer_value(arguments, "--opencode-dir")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| home.join(".config/opencode"));
+            let report = if install {
+                let source = installer_value(arguments, "--plugin-source")
+                    .ok_or_else(|| "opencode install requires --plugin-source".to_string())?;
+                oi_core::installers::install_opencode(&directory, std::path::Path::new(&source))
+            } else {
+                oi_core::installers::uninstall_opencode(&directory)
+            }?;
+            println!("opencode {} changed={} backup={}", directory.display(), report.changed, report.backup.map(|path| path.display().to_string()).unwrap_or_else(|| "-".into()));
         }
         _ => return Err(format!("unsupported installer source {source}")),
     }
