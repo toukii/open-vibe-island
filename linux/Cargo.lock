@@ -2284,6 +2284,7 @@ dependencies = [
  "gdk",
  "gtk",
  "gtk-layer-shell",
+ "libc",
  "oi-core",
  "serde",
  "serde_json",

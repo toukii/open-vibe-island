@@ -130,9 +130,16 @@ pub fn start(app: AppHandle, socket_path: std::path::PathBuf) {
     let task_app = app.clone();
     let accept_task = tauri::async_runtime::spawn_blocking(move || {
         loop {
-            let Ok((stream, _info)) = listener.accept() else {
+            let Ok((mut stream, _info)) = listener.accept() else {
                 continue;
             };
+            // Nonblocking fd: serve_client polls before reading so the client
+            // mutex is held only for microsecond-sized syscalls. A blocking
+            // read under the lock wedged directive delivery for as long as
+            // the client stayed idle (Sprint 4 E2E finding).
+            if let Err(error) = stream.set_nonblocking(true) {
+                eprintln!("[open-island] client set_nonblocking failed: {error}");
+            }
             let client_id = next_client_id();
             let client_stream = Arc::new(Mutex::new(stream));
             loop_host.register_client(client_id.0, Arc::clone(&client_stream));
@@ -235,13 +242,47 @@ fn serve_client(
     let mut scan_cursor = 0usize;
     let mut chunk = [0u8; 8_192];
 
+    // Snapshot the fd once: it is stable for the UnixStream's lifetime and
+    // outlives this loop (the Arc<Mutex<ClientStream>> in the client map is
+    // dropped only after remove_client below).
+    let fd = stream
+        .lock()
+        .expect("client mutex poisoned")
+        .as_raw_fd();
+
     loop {
+        // Poll WITHOUT holding the client mutex: dispatch_actions must be
+        // able to lock this stream and write a directive while this client
+        // sits idle waiting for one. Locks are only taken around the read
+        // syscall itself, which on a POLLIN-gated nonblocking fd completes
+        // immediately.
+        let mut poll_fd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut poll_fd, 1, 500) };
+        if ready == 0 {
+            continue;
+        }
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break;
+        }
+        if poll_fd.revents & libc::POLLNVAL != 0 {
+            break;
+        }
         let read = {
             let mut guard = stream.lock().expect("client mutex poisoned");
             guard.read(&mut chunk)
         };
         let read = match read {
-            Ok(0) | Err(_) => break,
+            Ok(0) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(_) => break,
             Ok(read) => read,
         };
         buffer.extend_from_slice(&chunk[..read]);
