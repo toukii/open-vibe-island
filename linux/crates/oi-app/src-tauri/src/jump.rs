@@ -181,11 +181,10 @@ fn run_hyprctl(args: &[&str]) -> Result<String, String> {
         .output()
         .map_err(|error| format!("hyprctl spawn failed: {error}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "hyprctl {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+        return Err(format!("hyprctl {} failed: {detail}", args.join(" ")));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -249,14 +248,226 @@ fn ppid_of(pid: i32) -> Option<i32> {
     fields.get(1)?.parse().ok()
 }
 
+fn run_tmux(socket: Option<&str>, args: &[&str]) -> Result<String, String> {
+    let mut command = std::process::Command::new("tmux");
+    if let Some(socket) = socket.filter(|socket| !socket.is_empty()) {
+        command.arg("-S").arg(socket);
+    }
+    let output = command
+        .args(args)
+        .output()
+        .map_err(|error| format!("tmux spawn failed: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("tmux {} failed", args.join(" ")));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn prepare_tmux(target: &JumpTarget) -> Result<Option<String>, String> {
+    let socket = target.tmux_socket_path.as_deref();
+    let pane = target
+        .tmux_target
+        .as_deref()
+        .or(target.terminal_session_id.as_deref())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "tmux target has no pane id".to_string())?;
+    let full_target = if pane.starts_with('%') {
+        run_tmux(
+            socket,
+            &["display-message", "-p", "-t", pane, "#{session_name}:#{window_index}.#{pane_index}"],
+        )?
+    } else {
+        pane.to_string()
+    };
+    let session_window = full_target
+        .rsplit_once('.')
+        .map(|(session_window, _)| session_window)
+        .unwrap_or(&full_target);
+    let session = full_target
+        .split_once(':')
+        .map(|(session, _)| session)
+        .unwrap_or(&full_target);
+    if session.is_empty() || session_window.is_empty() {
+        return Err(format!("invalid tmux target {full_target:?}"));
+    }
+
+    let clients = run_tmux(socket, &["list-clients", "-F", "#{client_tty}\t#{client_session}"])?;
+    let client = clients.lines().next().unwrap_or("");
+    let mut fields = client.split('\t');
+    let client_tty = fields.next().filter(|value| !value.is_empty());
+    let client_session = fields.next();
+    if let Some(client_tty) = client_tty {
+        if client_session != Some(session) {
+            run_tmux(socket, &["switch-client", "-c", client_tty, "-t", session])?;
+        }
+    }
+    run_tmux(socket, &["select-window", "-t", session_window])?;
+    run_tmux(socket, &["select-pane", "-t", &full_target])?;
+    Ok(client_tty.map(str::to_string))
+}
+
+fn zellij_tab_for_pane(value: &serde_json::Value, pane: &str, inherited_tab: Option<usize>) -> Option<usize> {
+    match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .find_map(|item| zellij_tab_for_pane(item, pane, inherited_tab)),
+        serde_json::Value::Object(object) => {
+            let tab = object
+                .get("tab_index")
+                .or_else(|| object.get("tab_position"))
+                .and_then(serde_json::Value::as_u64)
+                .map(|value| value as usize)
+                .or(inherited_tab);
+            let matches = object
+                .get("pane_id")
+                .or_else(|| object.get("id"))
+                .and_then(|value| {
+                    value
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| value.as_u64().map(|value| value.to_string()))
+                })
+                .is_some_and(|id| id == pane);
+            if matches {
+                return tab;
+            }
+            object
+                .values()
+                .find_map(|value| zellij_tab_for_pane(value, pane, tab))
+        }
+        _ => None,
+    }
+}
+
+fn prepare_zellij(target: &JumpTarget) -> Result<(), String> {
+    let session_id = target
+        .terminal_session_id
+        .as_deref()
+        .ok_or_else(|| "zellij target has no pane:session id".to_string())?;
+    let (pane, session) = session_id
+        .split_once(':')
+        .ok_or_else(|| format!("invalid zellij target {session_id:?}"))?;
+    let output = std::process::Command::new("zellij")
+        .args(["--session", session, "action", "list-panes", "--json", "--tab"])
+        .output()
+        .map_err(|error| format!("zellij spawn failed: {error}"))?;
+    if !output.status.success() {
+        return Err("zellij list-panes failed".into());
+    }
+    let panes: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("zellij list-panes JSON failed: {error}"))?;
+    let tab = zellij_tab_for_pane(&panes, pane, None)
+        .ok_or_else(|| format!("zellij pane {pane} was not found"))?;
+    let tab = (tab + 1).to_string();
+    let status = std::process::Command::new("zellij")
+        .args(["--session", session, "action", "go-to-tab", &tab])
+        .status()
+        .map_err(|error| format!("zellij spawn failed: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("zellij go-to-tab failed".into())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WeztermPane {
+    pane_id: u64,
+    title: String,
+    cwd: String,
+    tty_name: Option<String>,
+}
+
+fn prepare_wezterm(target: &JumpTarget) -> Result<(), String> {
+    let output = std::process::Command::new("wezterm")
+        .args(["cli", "list", "--format", "json"])
+        .output()
+        .map_err(|error| format!("wezterm spawn failed: {error}"))?;
+    if !output.status.success() {
+        return Err("wezterm cli list failed".into());
+    }
+    let panes: Vec<WeztermPane> = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("wezterm pane JSON failed: {error}"))?;
+    let pane_id = target
+        .terminal_session_id
+        .as_deref()
+        .and_then(|value| value.parse::<u64>().ok());
+    let pane = panes
+        .iter()
+        .find(|pane| Some(pane.pane_id) == pane_id)
+        .or_else(|| {
+            target.terminal_tty.as_deref().and_then(|tty| {
+                panes.iter().find(|pane| pane.tty_name.as_deref() == Some(tty))
+            })
+        })
+        .or_else(|| {
+            target.working_directory.as_deref().and_then(|cwd| {
+                panes.iter().find(|pane| {
+                    pane.cwd.strip_prefix("file://").unwrap_or(&pane.cwd) == cwd
+                })
+            })
+        })
+        .or_else(|| panes.iter().find(|pane| pane.title.contains(&target.pane_title)))
+        .ok_or_else(|| "no WezTerm pane matched".to_string())?;
+    let pane_id = pane.pane_id.to_string();
+    let status = std::process::Command::new("wezterm")
+        .args(["cli", "activate-pane", "--pane-id", &pane_id])
+        .status()
+        .map_err(|error| format!("wezterm spawn failed: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("wezterm activate-pane failed".into())
+    }
+}
+
+fn prepare_code(target: &JumpTarget) -> Result<(), String> {
+    let command = match target.terminal_app.to_lowercase().as_str() {
+        "vs code" | "vscode" => "code",
+        "vs code insiders" => "code-insiders",
+        "cursor" => "cursor",
+        _ => return Ok(()),
+    };
+    let workspace = target
+        .working_directory
+        .as_deref()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| format!("{} target has no workspace path", target.terminal_app))?;
+    let status = std::process::Command::new(command)
+        .args(["-r", workspace])
+        .status()
+        .map_err(|error| format!("{command} spawn failed: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command} -r failed"))
+    }
+}
+
+fn prepare_target(target: &JumpTarget) -> Result<Option<String>, String> {
+    let app = target.terminal_app.to_lowercase();
+    if app == "tmux" {
+        return prepare_tmux(target);
+    }
+    if app == "zellij" {
+        prepare_zellij(target)?;
+    } else if app == "wezterm" {
+        prepare_wezterm(target)?;
+    } else {
+        prepare_code(target)?;
+    }
+    Ok(None)
+}
+
 /// End-to-end jump: fetch clients, match, focus window (+ workspace belt).
 /// Returns the matched window for logging; every failure is a message for
 /// the webview toast — the island must never crash on a bad target.
 pub fn jump_to(target: &JumpTarget) -> Result<MatchedWindow, String> {
+    let host_tty = prepare_target(target)?;
     let clients_json = run_hyprctl(&["clients", "-j"])?;
-    let tty_pids = target
-        .terminal_tty
+    let tty_pids = host_tty
         .as_deref()
+        .or(target.terminal_tty.as_deref())
         .map(collect_tty_pid_set)
         .unwrap_or_default();
 
@@ -271,15 +482,11 @@ pub fn jump_to(target: &JumpTarget) -> Result<MatchedWindow, String> {
         tty_pids.len()
     );
 
-    let window_arg = format!("address:{}", matched.address);
-    run_hyprctl(&["dispatch", "focuswindow", &window_arg])?;
-    // focuswindow already drags the view along; the explicit workspace focus
-    // is belt-and-braces for special/hidden workspace edge cases (best
-    // effort — a failure here must not fail the jump).
-    if let Some(workspace_id) = matched.workspace_id {
-        let workspace_arg = workspace_id.to_string();
-        let _ = run_hyprctl(&["dispatch", "focusworkspace", &workspace_arg]);
-    }
+    let focus = format!(
+        "hl.dispatch(hl.dsp.focus({{window=hl.get_window(\"address:{}\")}}))",
+        matched.address
+    );
+    run_hyprctl(&["repl", &focus])?;
     Ok(matched)
 }
 
@@ -388,6 +595,35 @@ mod tests {
         assert_eq!(path_basename("/home/u/repo/"), "repo");
         assert_eq!(path_basename("/home/u/repo"), "repo");
         assert_eq!(path_basename("repo"), "repo");
+    }
+
+    #[test]
+    fn zellij_pane_lookup_uses_the_containing_tab() {
+        let value = serde_json::json!([
+            {"tab_index": 0, "panes": [{"pane_id": "1"}]},
+            {"tab_index": 2, "panes": [{"pane_id": 7}]}
+        ]);
+        assert_eq!(zellij_tab_for_pane(&value, "7", None), Some(2));
+        assert_eq!(zellij_tab_for_pane(&value, "missing", None), None);
+    }
+
+    #[test]
+    #[ignore = "real machine: changes the focused window"]
+    fn real_machine_ghostty_jump() {
+        let target = JumpTarget::new("ghostty", "no-such-workspace", "Ghostty");
+        let hit = jump_to(&target).expect("Ghostty jump must focus a real window");
+        assert_eq!(hit.tier, 2);
+    }
+
+    #[test]
+    #[ignore = "real machine: requires OI_TEST_TMUX_TARGET and changes focus"]
+    fn real_machine_tmux_jump() {
+        let tmux_target = std::env::var("OI_TEST_TMUX_TARGET").expect("OI_TEST_TMUX_TARGET");
+        let mut target = JumpTarget::new("tmux", "open-island-omarchy", "tmux");
+        target.tmux_target = Some(tmux_target);
+        target.tmux_socket_path = std::env::var("OI_TEST_TMUX_SOCKET").ok();
+        target.working_directory = Some(env!("CARGO_MANIFEST_DIR").into());
+        jump_to(&target).expect("tmux jump must select the pane and focus its host");
     }
 
     /// Real-machine check (needs a live Hyprland session, so ignored by

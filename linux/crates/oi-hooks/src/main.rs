@@ -119,10 +119,11 @@ fn run() {
 
     let result = match source {
         HookSource::Codex => {
-            let Ok(mut payload) = serde_json::from_slice::<CodexHookPayload>(&input) else {
+            let Ok(payload) = serde_json::from_slice::<CodexHookPayload>(&input) else {
                 log_stderr("could not decode codex hook payload");
                 return;
             };
+            let mut payload = payload.with_runtime_context(&environment);
             if payload.terminal_app.is_none() {
                 payload.terminal_app =
                     oi_core::payloads::claude::infer_terminal_app(&environment);

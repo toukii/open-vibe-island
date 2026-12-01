@@ -20,6 +20,49 @@ pub use codex::{
 };
 pub use opencode::{OpenCodeHookDirective, OpenCodeHookEventName, OpenCodeHookPayload};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeMultiplexerContext {
+    pub terminal_session_id: Option<String>,
+    pub tmux_target: Option<String>,
+    pub tmux_socket_path: Option<String>,
+}
+
+pub fn runtime_multiplexer_context(
+    environment: &std::collections::HashMap<String, String>,
+) -> RuntimeMultiplexerContext {
+    let mut context = RuntimeMultiplexerContext::default();
+    if let Some(pane) = environment.get("WEZTERM_PANE").filter(|value| !value.is_empty()) {
+        context.terminal_session_id = Some(pane.clone());
+    } else if let Some(window) = environment.get("KITTY_WINDOW_ID").filter(|value| !value.is_empty()) {
+        context.terminal_session_id = Some(window.clone());
+    }
+    let Some(pane) = environment.get("TMUX_PANE").filter(|value| !value.is_empty()) else {
+        return context;
+    };
+    context.terminal_session_id = Some(pane.clone());
+    context.tmux_socket_path = environment
+        .get("TMUX")
+        .and_then(|value| value.split(',').next())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let mut command = std::process::Command::new("tmux");
+    if let Some(socket) = &context.tmux_socket_path {
+        command.arg("-S").arg(socket);
+    }
+    let output = command
+        .args(["display-message", "-p", "-t", pane, "#{session_name}:#{window_index}.#{pane_index}"])
+        .output();
+    if let Ok(output) = output {
+        if output.status.success() {
+            let target = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !target.is_empty() {
+                context.tmux_target = Some(target);
+            }
+        }
+    }
+    context
+}
+
 use serde::Serializer;
 
 /// Arbitrary JSON scalar/container (`CodexHookJSONValue` in Swift). The Rust

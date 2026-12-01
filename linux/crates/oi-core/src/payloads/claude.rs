@@ -119,6 +119,10 @@ pub struct ClaudeHookPayload {
     pub terminal_tty: Option<String>,
     #[serde(rename = "terminal_title", default, skip_serializing_if = "Option::is_none")]
     pub terminal_title: Option<String>,
+    #[serde(rename = "tmux_target", default, skip_serializing_if = "Option::is_none")]
+    pub tmux_target: Option<String>,
+    #[serde(rename = "tmux_socket_path", default, skip_serializing_if = "Option::is_none")]
+    pub tmux_socket_path: Option<String>,
     #[serde(rename = "remote", default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<bool>,
     /// Stamped by the hooks CLI from `--source` so the bridge can dispatch the
@@ -142,6 +146,17 @@ impl ClaudeHookPayload {
     {
         if self.terminal_app.is_none() {
             self.terminal_app = infer_terminal_app(environment);
+        }
+
+        let multiplexer = super::runtime_multiplexer_context(environment);
+        if self.terminal_session_id.is_none() {
+            self.terminal_session_id = multiplexer.terminal_session_id;
+        }
+        if self.tmux_target.is_none() {
+            self.tmux_target = multiplexer.tmux_target;
+        }
+        if self.tmux_socket_path.is_none() {
+            self.tmux_socket_path = multiplexer.tmux_socket_path;
         }
 
         if self.terminal_app.as_deref() == Some("Rex") && self.terminal_session_id.is_none() {
@@ -247,6 +262,8 @@ impl ClaudeHookPayload {
         target.working_directory = Some(self.cwd.clone());
         target.terminal_session_id = self.terminal_session_id.clone();
         target.terminal_tty = self.terminal_tty.clone();
+        target.tmux_target = self.tmux_target.clone();
+        target.tmux_socket_path = self.tmux_socket_path.clone();
         target
     }
 
@@ -707,7 +724,7 @@ pub fn infer_terminal_app(environment: &std::collections::HashMap<String, String
 
 /// `tty` binary first, parent-process `ps` fallback (`currentTTY()` on Linux
 /// both paths exist on Arch).
-fn current_tty() -> Option<String> {
+pub(crate) fn current_tty() -> Option<String> {
     if let Some(tty) = crate::transport::command_output("/usr/bin/tty", &[]) {
         if !tty.contains("not a tty") {
             return Some(tty);

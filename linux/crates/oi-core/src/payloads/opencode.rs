@@ -85,6 +85,10 @@ pub struct OpenCodeHookPayload {
     pub terminal_tty: Option<String>,
     #[serde(rename = "terminal_title", default, skip_serializing_if = "Option::is_none")]
     pub terminal_title: Option<String>,
+    #[serde(rename = "tmux_target", default, skip_serializing_if = "Option::is_none")]
+    pub tmux_target: Option<String>,
+    #[serde(rename = "tmux_socket_path", default, skip_serializing_if = "Option::is_none")]
+    pub tmux_socket_path: Option<String>,
 }
 
 impl OpenCodeHookPayload {
@@ -149,7 +153,7 @@ impl OpenCodeHookPayload {
     }
 
     pub fn default_jump_target(&self) -> JumpTarget {
-        JumpTarget::new(
+        let mut target = JumpTarget::new(
             self.terminal_app.clone().unwrap_or_else(|| "Unknown".to_string()),
             self.workspace_name(),
             self.terminal_title.clone().unwrap_or_else(|| {
@@ -161,7 +165,10 @@ impl OpenCodeHookPayload {
         )
         .with_working_directory(self.cwd.clone())
         .with_terminal_session_id(self.terminal_session_id.clone())
-        .with_terminal_tty(self.terminal_tty.clone())
+        .with_terminal_tty(self.terminal_tty.clone());
+        target.tmux_target = self.tmux_target.clone();
+        target.tmux_socket_path = self.tmux_socket_path.clone();
+        target
     }
 
     pub fn default_open_code_metadata(&self) -> OpenCodeSessionMetadata {
