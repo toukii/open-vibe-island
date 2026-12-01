@@ -48,7 +48,7 @@ html,
 body {
   margin: 0;
   padding: 0;
-  /* The layer surface is transparent; only the morphing path paints. */
+  /* Transparent outside the morph rect; SVG + panel backing paint inside it. */
   background: transparent;
   overflow: hidden;
   /* ADR-6: the window never resizes — 420x610 forever, matching
@@ -314,6 +314,9 @@ body[data-island="closed"] .pill {
  * ------------------------------------------------------------------------- */
 
 .panel-surface {
+  --surface-x: 0px;
+  --surface-w: 420px;
+  --surface-r: 22px;
   position: absolute;
   top: 0;
   left: 0;
@@ -325,6 +328,26 @@ body[data-island="closed"] .pill {
   pointer-events: none;
   will-change: opacity;
   transition: opacity 0.18s ease-out;
+}
+
+/* Opaque backing for the ENTIRE expanded rect: header, scroll area and
+   footer. The SVG silhouette alone left transparent content pixels on the
+   right in WebKit/GTK. Follow the same morph geometry as #island-path without
+   shrinking the fixed-width content layout used for measurement. */
+.panel-surface::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: var(--surface-x);
+  width: var(--surface-w);
+  height: 100%;
+  box-sizing: border-box;
+  background: var(--ink);
+  border: 1px solid var(--hairline);
+  border-top: 0;
+  border-radius: 0 0 var(--surface-r) var(--surface-r);
+  pointer-events: none;
+  z-index: 0;
 }
 
 body[data-island="open"] .panel-surface {
@@ -340,6 +363,8 @@ body[data-island="closed"] .panel-surface {
 }
 
 .panel {
+  position: relative;
+  z-index: 1;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;

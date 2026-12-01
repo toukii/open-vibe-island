@@ -114,9 +114,15 @@
   // Last rect painted by the morph animator — exactly where the animation
   // stands; null while fully collapsed.
   var lastPainted = null;
-  // Session id → { el, key } for DOM-stable rows (CSS pulse animations must
-  // not restart on every 30s age push).
+  // Session id → { el, key } for DOM-stable rows. Section headers are keyed
+  // too: reconciliation must not clear the container and temporarily detach
+  // the hovered row on every snapshot.
   var rowCache = Object.create(null);
+  var sectionCache = Object.create(null);
+  var hoveredRow = null;
+  // Last compositor bounds actually requested. Identical snapshots must not
+  // remap the Wayland input region or churn GTK keyboard focus.
+  var lastPushedBounds = null;
 
   function setBodyState(next) {
     state = next;
@@ -138,6 +144,12 @@
       pathEl.setAttribute("d", window.OpenIslandShapes.islandPath(rect.x, rect.w, rect.h, rect.r));
     }
     panelSurfaceEl.style.height = rect.h + "px";
+    // The opaque panel backing follows the exact same morph rect as the SVG
+    // silhouette. Content keeps a fixed 420px layout; only this backing is
+    // clipped/moved, so measuring the next snapshot cannot feed the morph.
+    panelSurfaceEl.style.setProperty("--surface-x", rect.x + "px");
+    panelSurfaceEl.style.setProperty("--surface-w", rect.w + "px");
+    panelSurfaceEl.style.setProperty("--surface-r", rect.r + "px");
   }
 
   function currentRect() {
@@ -183,13 +195,17 @@
   }
 
   function pushBounds(expanded, rect) {
-    invoke("set_island_bounds", {
+    var rounded = {
       expanded: expanded,
       x: Math.round(rect.x),
       y: Math.round(rect.y),
       width: Math.round(rect.w),
       height: Math.round(rect.h),
-    });
+    };
+    var key = [rounded.expanded, rounded.x, rounded.y, rounded.width, rounded.height].join(":");
+    if (key === lastPushedBounds) return;
+    lastPushedBounds = key;
+    invoke("set_island_bounds", rounded);
   }
 
   // --------------------------------------------------------------------
@@ -376,15 +392,11 @@
   // ellipsized text column ( IslandSessionRow port, badge omitted).
   function makeRow(entry) {
     var session = entry.session;
-    var tint = statusTint(session, entry.presence);
-
-    var row = el("div", "row presence-" + entry.presence + " phase-" + session.phase);
+    var row = el("div", "row");
     row.setAttribute("data-id", session.id);
 
     var line1 = el("div", "row-line");
-    var dot = el("span", "dot" + (entry.presence === "running" || isAttention(session) ? " pulse" : ""));
-    dot.style.background = tint;
-    dot.style.setProperty("--dot-tint", tint);
+    var dot = el("span", "dot");
     line1.appendChild(dot);
     var title = el("span", "row-title");
     line1.appendChild(title);
@@ -404,25 +416,52 @@
       row.appendChild(makeApprovalCard(entry));
     }
 
+    row.addEventListener("pointerenter", function () {
+      hoveredRow = row;
+      probe("row-hover enter session=" + session.id);
+    });
+    row.addEventListener("pointerleave", function () {
+      if (hoveredRow === row) hoveredRow = null;
+      probe("row-hover leave session=" + session.id);
+    });
+
     updateRow(row, entry);
     return row;
+  }
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
   }
 
   function updateRow(row, entry) {
     var session = entry.session;
     var stale = session.phase === "completed" && entry.ageSec >= STALE_COMPLETED_S;
-    row.classList.toggle("stale", stale);
-    row.classList.toggle("presence-inactive", entry.presence === "inactive");
+    var nextClass = "row presence-" + entry.presence + " phase-" + session.phase;
+    if (stale) nextClass += " stale";
+    if (entry.presence === "inactive") nextClass += " presence-inactive";
+    if (row.className !== nextClass) row.className = nextClass;
 
-    row.querySelector(".row-title").textContent = session.title || session.agent;
+    var tint = statusTint(session, entry.presence);
+    var dot = row.querySelector(".dot");
+    dot.classList.toggle("pulse", entry.presence === "running" || isAttention(session));
+    if (dot.style.getPropertyValue("--dot-tint") !== tint) {
+      dot.style.background = tint;
+      dot.style.setProperty("--dot-tint", tint);
+    }
+
+    setText(row.querySelector(".row-title"), session.title || session.agent);
     var summary = row.querySelector(".row-summary");
     var summaryText = session.summary || "";
-    summary.textContent = summaryText;
-    summary.style.display = summaryText ? "" : "none";
+    setText(summary, summaryText);
+    var summaryDisplay = summaryText ? "" : "none";
+    if (summary.style.display !== summaryDisplay) summary.style.display = summaryDisplay;
 
     var age = row.querySelector(".age");
-    age.textContent = ageBadge(entry.ageSec);
-    age.style.color = entry.presence === "inactive" ? "rgba(241,234,217,0.32)" : "rgba(241,234,217,0.45)";
+    setText(age, ageBadge(entry.ageSec));
+    var ageColor = entry.presence === "inactive"
+      ? "rgba(241, 234, 217, 0.32)"
+      : "rgba(241, 234, 217, 0.45)";
+    if (age.style.color !== ageColor) age.style.color = ageColor;
   }
 
   function hexWithAlpha(hex, alpha) {
@@ -434,39 +473,72 @@
 
   function makeSectionHeader(section) {
     var header = el("div", "section-header");
-    var dot = el("span", "section-dot");
-    dot.style.background = section.tint;
-    header.appendChild(dot);
-    var title = el("span", "section-title");
-    title.textContent = section.title.toUpperCase();
-    if (section.tintedLabel) {
-      title.classList.add("tinted");
-      title.style.color = hexWithAlpha(section.tint, 0.86);
-    }
-    header.appendChild(title);
-    var count = el("span", "section-count");
-    count.textContent = String(section.items.length);
-    header.appendChild(count);
+    header.appendChild(el("span", "section-dot"));
+    header.appendChild(el("span", "section-title"));
+    header.appendChild(el("span", "section-count"));
+    updateSectionHeader(header, section);
     return header;
   }
 
-  // Reconciles sections/rows into #sections, reusing row DOM by session id
-  // so CSS pulse animations survive the 30s age pushes. The cache key
-  // includes card presence (S4): a row gaining/losing its approval card is
-  // rebuilt, never mutated in place.
+  function updateSectionHeader(header, section) {
+    var dot = header.querySelector(".section-dot");
+    if (dot.style.background !== section.tint) dot.style.background = section.tint;
+    var title = header.querySelector(".section-title");
+    setText(title, section.title.toUpperCase());
+    title.classList.toggle("tinted", section.tintedLabel);
+    var tint = section.tintedLabel ? hexWithAlpha(section.tint, 0.86) : "";
+    if (title.style.color !== tint) title.style.color = tint;
+    setText(header.querySelector(".section-count"), String(section.items.length));
+  }
+
+  // Only the approval card changes a row's child structure. Phase/presence
+  // changes update classes in place: rebuilding a running row when it becomes
+  // completed would throw away :hover even though its visual layout is equal.
   function rowKey(entry) {
-    return entry.session.phase + ":" + entry.presence + ":" + (entry.session.approval ? "card" : "row");
+    return entry.session.approval ? "card" : "row";
   }
 
   // One ui-render evidence line per approval card appearance (S4 real-machine
   // trace: the card payload rode the snapshot all the way to the DOM).
   var approvalProbed = Object.create(null);
 
+  // Ordered, in-place reconciliation. Appending an already attached node (or
+  // clearing the container first) removes it from the document and resets
+  // :hover; only move a node when its desired position actually differs.
+  function reconcileChildren(parent, desired) {
+    var stats = { inserts: 0, moves: 0, removes: 0 };
+    desired.forEach(function (node, index) {
+      var current = parent.childNodes[index] || null;
+      if (current === node) return;
+      var attached = node.parentNode === parent;
+      parent.insertBefore(node, current);
+      if (attached) stats.moves += 1;
+      else stats.inserts += 1;
+    });
+    while (parent.childNodes.length > desired.length) {
+      parent.removeChild(parent.childNodes[parent.childNodes.length - 1]);
+      stats.removes += 1;
+    }
+    return stats;
+  }
+
   function renderSections(sections) {
     var seen = Object.create(null);
-    sectionsEl.textContent = "";
+    var seenSections = Object.create(null);
+    var desired = [];
+    var hoverBefore = hoveredRow;
+
     sections.forEach(function (section) {
-      sectionsEl.appendChild(makeSectionHeader(section));
+      seenSections[section.id] = true;
+      var header = sectionCache[section.id];
+      if (!header) {
+        header = makeSectionHeader(section);
+        sectionCache[section.id] = header;
+      } else {
+        updateSectionHeader(header, section);
+      }
+      desired.push(header);
+
       section.items.forEach(function (entry) {
         var id = entry.session.id;
         seen[id] = true;
@@ -492,16 +564,38 @@
         } else {
           delete approvalProbed[id];
         }
-        sectionsEl.appendChild(row);
+        desired.push(row);
       });
     });
+
+    var stats = reconcileChildren(sectionsEl, desired);
     Object.keys(rowCache).forEach(function (id) {
       if (!seen[id]) {
+        if (hoveredRow === rowCache[id].el) hoveredRow = null;
         delete rowCache[id];
         delete approvalProbed[id];
       }
     });
-    emptyEl.style.display = sections.length === 0 ? "" : "none";
+    Object.keys(sectionCache).forEach(function (id) {
+      if (!seenSections[id]) delete sectionCache[id];
+    });
+    var emptyDisplay = sections.length === 0 ? "" : "none";
+    if (emptyEl.style.display !== emptyDisplay) emptyEl.style.display = emptyDisplay;
+
+    // Real-machine evidence for the original defect: with the pointer resting
+    // on a row, an identical snapshot must keep the exact same row attached
+    // and perform zero inserts/moves/removes.
+    if (hoverBefore) {
+      var id = hoverBefore.getAttribute("data-id");
+      if (hoveredRow === hoverBefore && hoverBefore.parentNode === sectionsEl) {
+        probe(
+          "row-hover preserved session=" + id +
+            " inserts=" + stats.inserts + " moves=" + stats.moves + " removes=" + stats.removes
+        );
+      } else {
+        probe("row-hover interrupted session=" + id);
+      }
+    }
   }
 
   function renderOverview(sections) {

@@ -401,3 +401,29 @@ layer-shell 的 `overlay` 层级可能盖在锁屏界面上，不能依赖 z-ord
 注意：本机没有响应 `Session.Lock` 的锁屏客户端，因此 `loginctl lock-session 2`
 虽 exit 0，但**不会自行把 LockedHint 置 yes**（它只是通知会话锁屏）；真机测试须
 直接调用 `SetLockedHint`，对象路径为 `/org/freedesktop/login1/session/_32`。
+
+### 反馈修复轮 3B/C：悬停闪烁与面板背景（2026-12-01）
+
+**闪烁根因**不是 collapsed-pill hover spring（展开态处理器已禁用），而是
+`renderSections()` 每次快照先执行 `sectionsEl.textContent = ""`，再把缓存行全部
+append 回去。`rowCache` 虽保存了节点，但清空/重挂仍让行反复离开文档，打断
+`:hover`、重启 background transition；phase/presence 原来还包含在 cache key 中，
+普通的 running→completed 也会重建整行。旧真机日志同时出现同内容下
+`153↔155` / `114↔116` 的 bounds 抖动和连续 GTK blur，说明 DOM 重排又在反复
+重设 input region/keyboard mode，放大了可见闪烁。
+
+修复为**有序、原地 reconciliation**：section header 与 row 都按键缓存，目标位置
+相同则完全不做节点搬动；仅真实增删/排序时 insert/move/remove。行 key 只保留
+card/row 结构差异，phase、presence、dot、文字与 age 全部原地更新。相同 bounds 由
+`pushBounds` 去重，不再发起 GTK 调用。新增 `row-hover enter/leave` 以及悬停中快照
+的 `row-hover preserved … inserts=0 moves=0 removes=0` probe；若行仍被摘掉则记录
+`row-hover interrupted`。
+
+**背景覆盖**：新增 `.panel-surface::before` 墨色 `#0d0d0f` + 发丝线背景，铺满
+header、滚动区和 footer；其 x/width/bottom-radius 与 SVG morph 每帧共享同一 rect，
+但内容布局固定 420px，避免为背景而压缩内容、反过来干扰高度测量。
+
+验证：Chromium 真实 DOM/CSS 无头回归 14 断言全绿——悬停后连续 8 次相同快照保持
+同一行且 section 顶层 childList 变更为 0、bounds 新增调用为 0；running→completed
+仍复用行且 pulse/class 正确；背景计算色为 `rgb(13,13,15)`、宽 420px、高度等于完整
+面板并包含左右发丝线。所有前端脚本通过 `node --check`。
