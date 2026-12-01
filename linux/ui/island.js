@@ -233,11 +233,19 @@
   }
 
   // SessionOverviewItems: total + waiting + running + done + idle, only
-  // non-zero kept (total always kept when any session exists).
+  // non-zero kept (total always kept when any session exists). "waiting"
+  // aggregates BOTH attention sections (Needs approval + Needs answer),
+  // matching AppModel's waiting count — it has no section of its own.
   function buildOverview(sections) {
-    var count = function (id) {
+    var sectionCount = function (id) {
       var section = sections.find(function (s) { return s.id === id; });
       return section ? section.items.length : 0;
+    };
+    var count = function (id) {
+      if (id === "waiting") {
+        return sectionCount("approval") + sectionCount("answer");
+      }
+      return sectionCount(id);
     };
     var total = sections.reduce(function (sum, s) { return sum + s.items.length; }, 0);
     var items = [{ id: "total", title: "total", compact: String(total), count: total, tint: null }];

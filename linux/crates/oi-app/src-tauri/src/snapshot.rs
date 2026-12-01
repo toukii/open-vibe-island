@@ -79,6 +79,7 @@ pub const GRID_TILE_CAP: usize = 7;
 
 /// One session row of the snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionView {
     pub id: String,
     /// Wire name of `AgentTool` (e.g. `claudeCode`).
@@ -104,6 +105,7 @@ pub struct SessionView {
 /// The aggregate pill view model. Field names are camelCase so the static
 /// webview reads it without a mapping layer.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PillSnapshot {
     /// Grid tiles, ordered by observation ticket (see module docs). Capped
     /// per `islandClosedRightSlotContent`: ≤9 sessions all render, more
@@ -457,5 +459,37 @@ mod tests {
         // Grid order is ticket order (done → busy → stuck), not recency.
         assert_eq!(snapshot.sessions[1].tool, "claudeCode");
         assert_eq!(snapshot.sessions[1].brand_color, "#d97742");
+    }
+
+    /// The static webview (linux/ui/pill.js + island.js) reads the snapshot
+    /// straight off the wire, no mapping layer (ADR-5): every key the JS
+    /// touches must serialize camelCase. Guards the serde rename against
+    /// regressions like the one found by the S3 real-machine check (a
+    /// missing `rename_all` shipped snake_case and silently blanked
+    /// barsMode / listSessions / ages).
+    #[test]
+    fn snapshot_wire_keys_are_camelcase_for_the_webview() {
+        let mut state = SessionState::new();
+        state.apply(&started_event("a", AgentTool::ClaudeCode, 1_000));
+        state.apply(&activity("a", SessionPhase::Running, 1_100));
+        let mut tickets = GridTickets::default();
+        let snapshot = build_snapshot(&state, &mut tickets, Timestamp::from_millis(2_000));
+
+        let json = serde_json::to_value(&snapshot).unwrap();
+        for key in [
+            "barsMode",
+            "listSessions",
+            "runningCount",
+            "waitingCount",
+            "completedCount",
+            "serverNowMs",
+        ] {
+            assert!(json.get(key).is_some(), "PillSnapshot must serialize `{key}`");
+        }
+
+        let row = &json["listSessions"][0];
+        for key in ["brandColor", "updatedAtMs", "firstSeenAtMs", "ageSeconds"] {
+            assert!(row.get(key).is_some(), "SessionView must serialize `{key}`");
+        }
     }
 }
