@@ -16,7 +16,6 @@
     ALLOW_ARIA_ATTR: true,
   };
 
-  var cardEl = document.getElementById("completion-card");
   var titleEl = document.getElementById("completion-title");
   var agentEl = document.getElementById("completion-agent");
   var dotEl = document.getElementById("completion-status-dot");
@@ -29,6 +28,9 @@
   var closing = false;
   var seen = Object.create(null);
   var seenOrder = [];
+  // Unbinds the GTK crossing hover-dismiss listener; set while a card is
+  // up, cleared on dismiss/reset.
+  var hoverUnlisten = null;
 
   function probe(summary) {
     var tauri = window.__TAURI__;
@@ -80,10 +82,50 @@
     }
   }
 
+  // --------------------------------------------------------------------
+  // Hover dismissal — GTK crossings, NOT DOM pointerenter.
+  //
+  // WebKitGTK DOM pointer events on the layer surface are not a truth
+  // source: after one real hover the element's hover state sticks and a
+  // re-render re-dispatches a synthetic pointerenter (real-machine
+  // evidence: cards presented with the pointer parked at (100,500) still
+  // dismissed with reason=hover seconds later, with no "GTK pointer
+  // entered" line). Third incident of the family, after the island-blur
+  // :hover stick and the panel pointerleave that never fired. While a
+  // card is up the island's input region IS the card, so the GTK
+  // `island-pointer-entered` crossing (layer_shell.rs enter-notify) means
+  // the pointer genuinely touched it — same semantics as before ("touch
+  // the card → dismiss early"), reliable source. Bound only for the
+  // active card's lifetime and unbound on dismiss/reset.
+  // --------------------------------------------------------------------
+
+  function bindHoverDismiss() {
+    var tauri = window.__TAURI__;
+    if (hoverUnlisten || !tauri || !tauri.event || typeof tauri.event.listen !== "function") return;
+    var registration = tauri.event.listen("island-pointer-entered", function () {
+      dismiss("hover");
+    });
+    hoverUnlisten = function () {
+      hoverUnlisten = null;
+      if (registration && typeof registration.then === "function") {
+        registration
+          .then(function (unlisten) {
+            if (typeof unlisten === "function") unlisten();
+          })
+          .catch(function () { /* best-effort */ });
+      }
+    };
+  }
+
+  function unbindHoverDismiss() {
+    if (hoverUnlisten) hoverUnlisten();
+  }
+
   function dismiss(reason) {
     if (!active || closing) return;
     clearTimer();
     closing = true;
+    unbindHoverDismiss();
     probe("completion dismiss session=" + active.sessionId + " reason=" + reason);
     window.OpenIslandIsland.collapse("completion-" + reason);
   }
@@ -96,6 +138,7 @@
     render(active);
     if (window.OpenIslandPill) window.OpenIslandPill.pop(active.sessionId, "completion");
     island.presentCompletion(active);
+    bindHoverDismiss();
     probe("completion present session=" + active.sessionId + " queued=" + queue.length + " timeoutMs=" + AUTO_COLLAPSE_MS);
     timer = setTimeout(function () { dismiss("timeout"); }, AUTO_COLLAPSE_MS);
   }
@@ -122,12 +165,11 @@
       clearTimer();
       active = null;
       closing = false;
+      unbindHoverDismiss();
     }
     updateQueue();
     pump();
   }
-
-  cardEl.addEventListener("pointerenter", function () { dismiss("hover"); });
 
   window.OpenIslandDoneCard = {
     enqueue: enqueue,

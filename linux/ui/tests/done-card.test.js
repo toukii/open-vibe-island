@@ -34,17 +34,33 @@ function load() {
   const pops = [];
   const sanitizeCalls = [];
   const probes = [];
+  const eventListeners = Object.create(null);
   const island = {
     current: "closed",
+    surfaceMode: "list",
     state() { return this.current; },
-    presentCompletion(item) { presented.push(item.sessionId); this.current = "open"; },
-    collapse(reason) { collapsed.push(reason); this.current = "closed"; },
+    surface() { return this.surfaceMode; },
+    presentCompletion(item) { presented.push(item.sessionId); this.current = "open"; this.surfaceMode = "completion"; },
+    collapse(reason) { collapsed.push(reason); this.current = "closed"; this.surfaceMode = "list"; },
   };
   const context = {
     console,
+    Date: { now: () => clock.now },
     document,
     location: { search: "" },
-    __TAURI__: { core: { invoke(name, args) { probes.push(args.summary); return Promise.resolve(); } } },
+    __TAURI__: {
+      core: { invoke(name, args) { probes.push(args.summary); return Promise.resolve(); } },
+      event: {
+        listen(name, callback) {
+          (eventListeners[name] ||= []).push(callback);
+          return Promise.resolve(() => {
+            const list = eventListeners[name];
+            const index = list ? list.indexOf(callback) : -1;
+            if (index >= 0) list.splice(index, 1);
+          });
+        },
+      },
+    },
     OpenIslandIsland: island,
     OpenIslandPill: { pop(id, kind) { pops.push({ id, kind }); } },
     DOMPurify: { sanitize(html, options) { sanitizeCalls.push({ html, options }); return html; } },
@@ -60,7 +76,11 @@ function load() {
   vm.createContext(context);
   vm.runInContext(markedSource, context);
   vm.runInContext(doneCardSource, context);
-  return { context, document, timers, presented, collapsed, pops, sanitizeCalls, probes, island };
+  const clock = { now: 1000 };
+  return {
+    context, document, timers, presented, collapsed, pops, sanitizeCalls, probes, island, clock,
+    emit(name) { (eventListeners[name] || []).slice().forEach((callback) => callback()); },
+  };
 }
 
 function finishCurrent(harness, reason = "completion-hover") {
@@ -94,13 +114,24 @@ test("completion auto-collapses after exactly ten seconds", () => {
   assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
 });
 
-test("pointer entering the card dismisses early and clears the timer", () => {
+test("the island-pointer-entered GTK crossing dismisses early and clears the timer", () => {
   const harness = load();
   harness.context.OpenIslandDoneCard.enqueue(notice("hover"));
-  harness.document.getElementById("completion-card").dispatchEvent({ type: "pointerenter" });
+  harness.emit("island-pointer-entered");
   assert.deepEqual(harness.collapsed, ["completion-hover"]);
   assert.equal(harness.timers[0].cleared, true);
   assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
+});
+
+test("a stale DOM pointerenter no longer dismisses the card (WebKitGTK layer-surface defect)", () => {
+  const harness = load();
+  harness.context.OpenIslandDoneCard.enqueue(notice("stale"));
+  // C2 regression: pointer parked far away, card re-rendered — the DOM
+  // pointerenter must be ignored, the card has to live out its 10s.
+  harness.document.getElementById("completion-card").dispatchEvent({ type: "pointerenter" });
+  assert.deepEqual(harness.collapsed, []);
+  harness.timers[0].fn();
+  assert.deepEqual(harness.collapsed, ["completion-timeout"]);
 });
 
 test("multiple completions present sequentially in FIFO order with shared popping", () => {
