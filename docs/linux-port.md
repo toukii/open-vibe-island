@@ -566,3 +566,31 @@ enter-notify-event/leave-notify-event，更新 `SurfaceState.pointer_inside` 并
 `pointer-leave grace=300ms`、`panel closed reason=pointer-leave`。另行执行 pill 点击
 与移出点击路径，展开/收起正常；完成卡的 completion-hover 语义也未回归。新增 sticky
 DOM hover 不吞真实 blur 的 shim 回归，相关测试总计 13/13。
+
+### 反馈修复轮 6（2026-12-02）：完成卡三缺陷（用户「列表不收起/悬浮只剩一个 session」）
+
+**根因（E2E 实锤，工具 work/vpointer 虚拟指针 + /tmp/oi-buground.log 五组实验）**：
+WebKitGTK 在 layer surface 上的 DOM 指针事件族第三次翻车（前两次：island-blur 的
+:hover 粘滞、panel pointerleave 不派发）——done-card 的 cardEl pointerenter 在
+指针从未触碰时也会触发（实验 C2：陈旧 DOM 指针状态 + 内容重渲染重派事件）。
+叠加：pump() 不看指针位置，用户悬停浏览列表时完成卡插队盖掉列表（surfaceMode
+切到 completion 又挡住 pointer-leave 收起——两个用户症状同源）；closing 状态
+若 morph 未 settle 且 surfaceClosed 缺失会永久卡死。
+
+**修复（d746fc5 / 8622e6b / edc614f）**：
+1. 完成卡 hover 提前收改由 island-pointer-entered（GDK crossing，compositor
+   真相）驱动，仅在卡 present 期间监听；删除 DOM pointerenter 监听；
+2. pump() 指针守卫：GTK 侧指针在岛面内 → 队列等待（probe：completion pump
+   deferred reason=pointer-inside），指针离岛事件触发重试——浏览列表时不再被插队；
+3. 僵尸自愈保险丝：active 卡无 timer 无进展超 12s → collapse + surfaceClosed
+   ("zombie-recovery") 复位；
+4. 审计确认 Esc/island-blur 在 completion surface 本就生效，无需放开。
+
+**验证**：node --check 全过；node --test 19/19；cargo test 106 passed。
+真机 E2E#1（C2 回归）通过：远端注入的卡活满 10s 走 reason=timeout，无秒收。
+E2E#2-4（hover 提前收/指针在岛不插队/expand-leave 回归）被环境级虚拟指针
+失效阻塞（Hyprland 会话级输入投递问题，真实鼠标不受影响，重启合成器可解，
+未征得用户同意不重启）——逻辑由 19 项 shim 覆盖，留用户真鼠标验收。
+
+**遗留**：vpointer 虚拟指针自 23:24 起不被合成器投递（cursorpos 移动但
+surface 零事件，WAYLAND_DEBUG 双实例复证）——记录为环境问题待查。
