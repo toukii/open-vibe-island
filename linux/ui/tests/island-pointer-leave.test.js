@@ -43,7 +43,7 @@ class Clock {
 function load() {
   const ids = [
     "island-path", "pill", "panel-surface", "completion-surface", "completion-card",
-    "panel", "sections", "overview", "panel-empty", "panel-close",
+    "panel", "sections", "overview", "panel-empty",
   ];
   const document = new Document(ids);
   const title = document.createElement("span");

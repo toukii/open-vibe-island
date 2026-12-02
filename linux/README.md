@@ -212,7 +212,7 @@ cd linux && cargo build -p oi-app && ./target/debug/oi-app
   → `island bounds expanded=true rect=420xH at (0,0)`
   + `ui-render panel open reason=pill-click …`；收起对应 `morph start
   collapse` + `expanded=false` + `panel closed reason=…`（esc /
-  click-outside / close-button / jump——指针离开入口已移除，反馈轮 4）。
+  click-outside / pointer-leave / jump——关闭按钮已移除，反馈轮 5）
   **展开与收起的真机点击链路待人工验证**（无头环境无法合成点击/焦点），
   其 JS 侧已由 DOM-shim 冒烟覆盖，清单见 `docs/linux-port.md`
   Sprint 3 与反馈修复轮 2。
