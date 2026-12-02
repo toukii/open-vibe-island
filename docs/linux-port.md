@@ -594,3 +594,15 @@ E2E#2-4（hover 提前收/指针在岛不插队/expand-leave 回归）被环境�
 
 **遗留**：vpointer 虚拟指针自 23:24 起不被合成器投递（cursorpos 移动但
 surface 零事件，WAYLAND_DEBUG 双实例复证）——记录为环境问题待查。
+
+### 反馈修复轮 7（2026-12-03）：面板高度自愈（用户「展示不全」）
+
+**根因（真机日志实锤）**：同一内容（completed:2, list=2）两次展开测量出
+420x178 与 420x153 两种高度——展开瞬间的首次测量与 WebKit 行布局存在竞
+态，短的那次把最后一行切掉。无头 Chromium 布局台架（work/layouttest/
+harness.html，rAF 以 timer 驱动）复现并验证修复。
+
+**修复**：面板高度改为跟踪内容实际布局高度——expand 后双 rAF 复测 +
+ResizeObserver 观察 #sections/完成卡，高度变化即 retarget（<1px 静默）；
+每次 retarget 打 `panel retarget from=… to=…` 探针。台架：4 行长摘要
+→ 231px（36+181+10+4 精确匹配）。
