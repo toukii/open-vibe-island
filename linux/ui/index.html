@@ -67,6 +67,14 @@
         <div class="panel-header">
           <span class="panel-title">SESSIONS</span>
           <span class="overview" id="overview"></span>
+          <!-- Feedback round 2: the island had NO visible close affordance
+               (dismiss paths were Esc / pointer-leave / click-outside only
+               at the time), which users read as "a close button I cannot
+               click". Explicit header button; styling keeps a >=32px hit
+               area. Feedback round 4: pointer-leave was removed, so the
+               dismiss entries are exactly Esc / click-outside / this
+               button. -->
+          <button class="panel-close" id="panel-close" type="button" aria-label="Close island" title="Close (Esc)">&#10005;</button>
         </div>
         <div class="panel-scroll" id="panel-scroll">
           <div id="sections"></div>

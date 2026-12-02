@@ -228,21 +228,18 @@ LEFT+RIGHT 拉满宽的方案继续成立）。
   后不再续排、不再回调。morph retarget/取消（如展开中途收起）依赖它，
   否则旧动画器继续写 path，与新动画器双写竞态。
 
-### ADR-8：收起入口（Esc / 指针离开 / 点击外部）
+### ADR-8：收起入口（Esc / 指针离开 / 点击外部 / 关闭按钮）
 
-**最终决定（2026-12-02 修订：关闭按钮移除）**：展开列表保留三个用户入口，全部
-收敛到同一 collapse 路径——
+**最终决定（两轮用户反馈后的明确修订）**：展开列表保留四个用户入口，全部收敛到
+同一 collapse 路径——
 1. **Esc** keydown：展开态 surface 持 OnDemand keyboard，webview 收得到 key；
 2. **指针离开**：仅在展开列表 settle 后启用，离开 300ms 收起，100ms 内回入会取消
    pending timer；完成卡和待审批卡不套用此计时器；
 3. **点击外部**：展开态 OnDemand keyboard 下，外部点击使 GTK `is-active` 翻 false →
    Rust 发 `island-blur` → webview collapse；
+4. **头部关闭按钮**（反馈轮 2 新增的可见入口）。
 
-关闭按钮为反馈轮 2 的急救产物（当时首击被误判为「点击外部」，面板内点击全部
-失效）；ADR-9 修复根因、pointer-leave 于 b0e9c97 改由 GTK crossing 驱动并真机
-E2E 验证后，用户于 2026-12-02 确认移除（mac 原版亦无关闭按钮）。
-
-另有第 4 条**非用户入口**：行点击跳转成功后自动收起（reason=jump，焦点已移去终端）。
+另有第 5 条**非用户入口**：行点击跳转成功后自动收起（reason=jump，焦点已移去终端）。
 早期行间隙重建和 hover 闪烁曾导致误收，反馈轮 4 因而移除 pointer-leave；这些根因已由
 原地 row reconciliation、完整 input region 和 blur 抑制修复。用户随后明确要求恢复
 「离开即收」，故以 300ms 宽限重新启用。这是两轮相反反馈后的最终产品决定，不再沿用
@@ -569,13 +566,3 @@ enter-notify-event/leave-notify-event，更新 `SurfaceState.pointer_inside` 并
 `pointer-leave grace=300ms`、`panel closed reason=pointer-leave`。另行执行 pill 点击
 与移出点击路径，展开/收起正常；完成卡的 completion-hover 语义也未回归。新增 sticky
 DOM hover 不吞真实 blur 的 shim 回归，相关测试总计 13/13。
-
-
-### 反馈修复轮 5（2026-12-02）：移除关闭按钮
-
-用户指令：「刘海屏右上角的关闭按钮可以去掉了」。pointer-leave（GTK crossing
-驱动）已真机 E2E 稳定，✕ 按钮冗余且偏离 mac 视觉。移除 index.html 按钮、
-island.js setupCloseButton、pill.css .panel-close 三态样式；shim 元素清单同步。
-收起入口收敛为 Esc / 点击外部 / 指针离开（300ms 宽限）。执行中 herdr 会话模型
-故障，协调者手动完成收尾。E2E（vpointer expand-leave）：panel open →
-GTK pointer-left → grace → panel closed reason=pointer-leave。

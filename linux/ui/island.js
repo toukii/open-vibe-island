@@ -984,6 +984,19 @@
     }
   }
 
+  // Close button (feedback round 2): a visible header affordance alongside
+  // Esc and click-outside; since round 4 it is one of exactly three
+  // dismiss entries.
+  function setupCloseButton() {
+    var button = document.getElementById("panel-close");
+    if (!button) return;
+    button.addEventListener("click", function (event) {
+      event.stopPropagation();
+      if (state === "open" || state === "opening") collapse("close-button");
+    });
+  }
+
+  // --------------------------------------------------------------------
   // Init
   // --------------------------------------------------------------------
 
@@ -999,6 +1012,7 @@
     setBodyState("closed");
     setupDismiss();
     setupPointerLeave();
+    setupCloseButton();
     setupRowJump();
 
     // Demo hook for plain-browser checks (?demo=1&open=1).
