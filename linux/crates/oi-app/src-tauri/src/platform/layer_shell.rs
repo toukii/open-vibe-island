@@ -63,7 +63,9 @@ pub struct Bounds {
 pub fn attach_top_center_overlay(
     window: &WebviewWindow,
     expanded_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pointer_inside: std::sync::Arc<std::sync::atomic::AtomicBool>,
     on_keyboard_lost: impl Fn() + 'static,
+    on_pointer_crossing: impl Fn(bool) + 'static,
 ) -> bool {
     let Ok(gtk_window) = window.gtk_window() else {
         eprintln!("[open-island] failed to access the GTK window of the webview");
@@ -122,6 +124,22 @@ pub fn attach_top_center_overlay(
         if is_expanded && !gtk_window.is_active() {
             on_keyboard_lost();
         }
+    });
+
+    let on_pointer_crossing = std::rc::Rc::new(on_pointer_crossing);
+    let entered = pointer_inside.clone();
+    let on_entered = on_pointer_crossing.clone();
+    gtk_window.connect_enter_notify_event(move |_, _| {
+        entered.store(true, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("[open-island] GTK pointer entered");
+        on_entered(true);
+        gtk::glib::Propagation::Proceed
+    });
+    gtk_window.connect_leave_notify_event(move |_, _| {
+        pointer_inside.store(false, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("[open-island] GTK pointer left");
+        on_pointer_crossing(false);
+        gtk::glib::Propagation::Proceed
     });
 
     eprintln!(

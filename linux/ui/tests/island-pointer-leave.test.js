@@ -53,6 +53,7 @@ function load() {
   const springs = [];
   const curves = [];
   const probes = [];
+  const listeners = Object.create(null);
   class Spring {
     constructor(options) {
       this.options = options;
@@ -71,6 +72,7 @@ function load() {
   }
   const context = {
     console,
+    Date: { now: () => clock.now },
     document,
     location: { search: "" },
     setTimeout: clock.setTimeout.bind(clock),
@@ -79,13 +81,13 @@ function load() {
     OpenIslandSpring: { Spring, TimingCurve },
     __TAURI__: {
       core: { invoke(name, args) { if (name === "ui_probe") probes.push(args.summary); return Promise.resolve(); } },
-      event: { listen() { return Promise.resolve(); } },
+      event: { listen(name, callback) { listeners[name] = callback; return Promise.resolve(); } },
     },
   };
   context.window = context;
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../island.js"), "utf8"), context);
-  return { context, document, clock, springs, curves, probes };
+  return { context, document, clock, springs, curves, probes, emit: (name) => listeners[name]?.() };
 }
 
 function settleExpansion(harness) {
@@ -96,7 +98,7 @@ test("leaving a settled list collapses after 300ms with pointer-leave reason", (
   const harness = load();
   harness.context.OpenIslandIsland.expand("test");
   settleExpansion(harness);
-  harness.document.getElementById("panel-surface").dispatchEvent({ type: "pointerleave" });
+  harness.emit("island-pointer-left");
   harness.clock.advance(299);
   assert.equal(harness.context.OpenIslandIsland.state(), "open");
   harness.clock.advance(1);
@@ -110,10 +112,9 @@ test("returning after 100ms cancels the pending pointer-leave collapse", () => {
   const harness = load();
   harness.context.OpenIslandIsland.expand("test");
   settleExpansion(harness);
-  const panel = harness.document.getElementById("panel-surface");
-  panel.dispatchEvent({ type: "pointerleave" });
+  harness.emit("island-pointer-left");
   harness.clock.advance(100);
-  panel.dispatchEvent({ type: "pointerenter" });
+  harness.emit("island-pointer-entered");
   harness.clock.advance(500);
   assert.equal(harness.context.OpenIslandIsland.state(), "open");
 });
@@ -121,7 +122,7 @@ test("returning after 100ms cancels the pending pointer-leave collapse", () => {
 test("pointer-leave is not armed while the expansion is still settling", () => {
   const harness = load();
   harness.context.OpenIslandIsland.expand("test");
-  harness.document.getElementById("panel-surface").dispatchEvent({ type: "pointerleave" });
+  harness.emit("island-pointer-left");
   harness.clock.advance(300);
   assert.equal(harness.context.OpenIslandIsland.state(), "opening");
 });
@@ -141,7 +142,7 @@ test("pending approval cards keep their existing no-leave-dismissal semantics", 
   });
   harness.context.OpenIslandIsland.expand("test");
   settleExpansion(harness);
-  harness.document.getElementById("panel-surface").dispatchEvent({ type: "pointerleave" });
+  harness.emit("island-pointer-left");
   harness.clock.advance(300);
   assert.equal(harness.context.OpenIslandIsland.state(), "open");
 });
@@ -150,8 +151,20 @@ test("completion surface never uses the list pointer-leave path", () => {
   const harness = load();
   harness.context.OpenIslandIsland.presentCompletion();
   settleExpansion(harness);
-  harness.document.getElementById("panel-surface").dispatchEvent({ type: "pointerleave" });
+  harness.emit("island-pointer-left");
   harness.clock.advance(300);
   assert.equal(harness.context.OpenIslandIsland.state(), "open");
   assert.equal(harness.context.OpenIslandIsland.surface(), "completion");
+});
+
+test("sticky DOM hover no longer suppresses a genuine outside blur", () => {
+  const harness = load();
+  harness.document.body.matches = () => true;
+  harness.context.OpenIslandIsland.expand("test");
+  settleExpansion(harness);
+  harness.clock.advance(1000);
+  harness.emit("island-blur");
+  assert.equal(harness.context.OpenIslandIsland.state(), "closing");
+  harness.curves[harness.curves.length - 1].options.onSettle();
+  assert.ok(harness.probes.includes("panel closed reason=click-outside"));
 });

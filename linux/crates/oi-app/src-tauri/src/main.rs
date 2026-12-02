@@ -31,6 +31,8 @@ const DEGRADED_FLAG: &str = "--degraded-layer";
 /// (GTK `is-active` → false). The webview treats it as "click outside the
 /// island" and collapses (ADR-8).
 const ISLAND_BLUR_EVENT: &str = "island-blur";
+const ISLAND_POINTER_LEFT_EVENT: &str = "island-pointer-left";
+const ISLAND_POINTER_ENTERED_EVENT: &str = "island-pointer-entered";
 
 fn main() {
     let forced_degraded = std::env::args().any(|arg| arg == DEGRADED_FLAG);
@@ -58,13 +60,33 @@ fn main() {
                 eprintln!("[open-island] degraded floating-window mode (--degraded-layer)");
             } else {
                 let app_handle = app.handle().clone();
-                let attached = platform::apply_layer_shell(&window, surface.clone(), move || {
-                    if let Err(error) = app_handle.emit(ISLAND_BLUR_EVENT, ()) {
-                        eprintln!("[open-island] island-blur emit failed: {error}");
-                    } else {
-                        eprintln!("[open-island] island keyboard lost while expanded → island-blur");
-                    }
-                });
+                let pointer_app = app.handle().clone();
+                let keyboard_surface = surface.clone();
+                let attached = platform::apply_layer_shell(
+                    &window,
+                    surface.clone(),
+                    move || {
+                        if keyboard_surface.pointer_inside() {
+                            eprintln!("[open-island] island-blur suppressed by GTK pointer-inside");
+                            return;
+                        }
+                        if let Err(error) = app_handle.emit(ISLAND_BLUR_EVENT, ()) {
+                            eprintln!("[open-island] island-blur emit failed: {error}");
+                        } else {
+                            eprintln!("[open-island] island keyboard lost while expanded → island-blur");
+                        }
+                    },
+                    move |inside| {
+                        let event = if inside {
+                            ISLAND_POINTER_ENTERED_EVENT
+                        } else {
+                            ISLAND_POINTER_LEFT_EVENT
+                        };
+                        if let Err(error) = pointer_app.emit(event, ()) {
+                            eprintln!("[open-island] {event} emit failed: {error}");
+                        }
+                    },
+                );
                 if attached {
                     eprintln!("[open-island] layer-shell overlay mode");
                 } else {

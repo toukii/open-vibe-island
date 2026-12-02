@@ -147,8 +147,11 @@
   }
 
   function setupPointerLeave() {
-    panelSurfaceEl.addEventListener("pointerenter", cancelPointerLeave);
-    panelSurfaceEl.addEventListener("pointerleave", function () {
+    var tauri = window.__TAURI__;
+    if (!tauri || !tauri.event || typeof tauri.event.listen !== "function") return;
+    tauri.event.listen("island-pointer-entered", cancelPointerLeave);
+    tauri.event.listen("island-pointer-left", function () {
+      probe("GTK pointer-left state=" + state + " surface=" + surfaceMode);
       if (!pointerLeaveAllowed()) return;
       cancelPointerLeave();
       probe("pointer-leave grace=300ms");
@@ -959,23 +962,14 @@
       lastInsidePointerAt = Date.now();
     }, true);
 
-    // 2. Click outside = keyboard loss while expanded (island-blur from the
-    //    GTK is-active hook). Suppression, strongest signal first:
-    //    (a) the pointer is still over the surface rectangle — :hover on
-    //        <body> means the compositor still routes the cursor to us,
-    //        so the blur can only be GTK focus churn, never a real
-    //        outside click (a real one moves the cursor out first, which
-    //        clears :hover before the focus change lands);
-    //    (b) within the expand-settle window (ADR-9 keyboard bounce);
-    //    (c) within the in-surface-pointerdown window (focus churn).
+    // 2. Click outside = keyboard loss while expanded. GTK crossing state
+    //    filters pointer-inside focus churn before this event is emitted;
+    //    WebKit's :hover is deliberately not consulted (it sticks on layer
+    //    surfaces). The remaining windows suppress expand/click focus churn.
     var tauri = window.__TAURI__;
     if (tauri && tauri.event && typeof tauri.event.listen === "function") {
       tauri.event.listen("island-blur", function () {
         if (state !== "open" && state !== "opening") return;
-        if (bodyEl.matches && bodyEl.matches(":hover")) {
-          probe("island-blur suppressed pointer-inside");
-          return;
-        }
         var now = Date.now();
         if (now - expandedAt < BLUR_GRACE_AFTER_EXPAND_MS) {
           probe("island-blur suppressed expand-grace (" + (now - expandedAt) + "ms)");

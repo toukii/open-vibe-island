@@ -541,11 +541,28 @@ OpenCode 与 Ghostty 主路径可验收，但完整三 agent 真机矩阵尚差�
 
 ## 后续反馈：恢复展开列表 pointer-leave（2026-12-02）
 
-用户明确要求恢复「鼠标离开展开岛 → 自动收起回药丸」。`panel-surface` 新增
-pointerenter/pointerleave 配对，离开计时 300ms；回入、展开重入及其他收起入口都会取消
-pending timer，展开 settle 前不启用。完成卡继续使用自己的 pointerenter 提前收规则，
-待审批卡不套用离开计时器；点击外部、Esc、✕ 和 jump 收起路径未改。
+用户明确要求恢复「鼠标离开展开岛 → 自动收起回药丸」。初版曾在 `panel-surface`
+监听 DOM pointerenter/pointerleave，但真机无效；最终改为 GTK crossing 事件驱动。
+离开计时 300ms；回入、展开重入及其他收起入口都会取消 pending timer，展开 settle 前
+不启用。完成卡继续使用自己的 pointerenter 提前收规则，待审批卡不套用离开计时器；
+点击外部、Esc、✕ 和 jump 收起路径未改。
 
 无头 DOM shim + fake clock 覆盖：划出 299ms 不收、300ms 以 `reason=pointer-leave`
 收起；划出 100ms 回入后不再收；展开中不收；完成卡/待审批卡不受影响。连同既有完成卡
 测试共 12/12 通过，前端脚本 `node --check` 通过。真机 rebuild/restart 后保持运行。
+
+### 真机根因与 GTK crossing 修复
+
+协调者用 wlr virtual-pointer 实测：行 enter/leave 是重排引发的假事件，移出 input
+region 后 WebKitGTK 不派发面板 DOM pointerleave，`body:hover` 也粘滞为 true。因此
+DOM 不是 layer surface 指针位置的可靠真相源。修复在 GTK window 连接
+enter-notify-event/leave-notify-event，更新 `SurfaceState.pointer_inside` 并 emit
+`island-pointer-entered` / `island-pointer-left`；JS 的 300ms/回入/settle/审批/list
+规则全部由这两个事件驱动。`island-blur` 也在 Rust 发出前用同一 GTK 状态过滤，
+不再读取粘滞的 `:hover`。
+
+真实 `vpointer expand-leave` 日志依次出现 `panel open reason=pill-click`、
+`GTK pointer left`、`GTK pointer-left state=open surface=list`、
+`pointer-leave grace=300ms`、`panel closed reason=pointer-leave`。另行执行 pill 点击
+与移出点击路径，展开/收起正常；完成卡的 completion-hover 语义也未回归。新增 sticky
+DOM hover 不吞真实 blur 的 shim 回归，相关测试总计 13/13。

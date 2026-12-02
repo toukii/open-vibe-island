@@ -18,11 +18,16 @@ use tauri::WebviewWindow;
 #[derive(Clone, Default)]
 pub struct SurfaceState {
     expanded: Arc<AtomicBool>,
+    pointer_inside: Arc<AtomicBool>,
 }
 
 impl SurfaceState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn pointer_inside(&self) -> bool {
+        self.pointer_inside.load(Ordering::Relaxed)
     }
 }
 
@@ -37,8 +42,15 @@ pub fn apply_layer_shell(
     window: &WebviewWindow,
     state: SurfaceState,
     on_keyboard_lost: impl Fn() + 'static,
+    on_pointer_crossing: impl Fn(bool) + 'static,
 ) -> bool {
-    layer_shell::attach_top_center_overlay(window, state.expanded, on_keyboard_lost)
+    layer_shell::attach_top_center_overlay(
+        window,
+        state.expanded,
+        state.pointer_inside,
+        on_keyboard_lost,
+        on_pointer_crossing,
+    )
 }
 
 /// Applies one island state from the webview: keyboard mode (None ↔
