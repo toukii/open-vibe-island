@@ -2,6 +2,11 @@
   "use strict";
 
   var AUTO_COLLAPSE_MS = 10000;
+  // Defect 3 fuse: how long a card may sit with no timer and no collapse
+  // progress before the zombie recovery force-resets it (the legit
+  // dismiss → surfaceClosed window is the ~450ms morph watchdog).
+  var ZOMBIE_RECOVERY_MS = 12000;
+  var ZOMBIE_CHECK_MS = 2000;
   var MAX_SEEN = 256;
   var SANITIZE_OPTIONS = {
     ALLOWED_TAGS: [
@@ -31,6 +36,9 @@
   // Unbinds the GTK crossing hover-dismiss listener; set while a card is
   // up, cleared on dismiss/reset.
   var hoverUnlisten = null;
+  // First stamp of the current stuck state (active card, no timer) for the
+  // zombie fuse below; null while the card is healthy.
+  var stuckSince = null;
 
   function probe(summary) {
     var tauri = window.__TAURI__;
@@ -149,11 +157,15 @@
   function pump() {
     if (active || closing || !queue.length) return;
     var island = window.OpenIslandIsland;
-    if (!island || typeof island.presentCompletion !== "function" || island.state() !== "closed") return;
+    if (!island || typeof island.presentCompletion !== "function") return;
+    // Pointer first, state second: hovering the open list (state "open"
+    // AND pointer inside) must leave the same "queue waiting" evidence
+    // line as a collapsed surface with the cursor parked on the pill.
     if (pointerInsideIsland()) {
       probe("completion pump deferred session=" + queue[0].sessionId + " queued=" + queue.length + " reason=pointer-inside");
       return;
     }
+    if (island.state() !== "closed") return;
     active = queue.shift();
     render(active);
     if (window.OpenIslandPill) window.OpenIslandPill.pop(active.sessionId, "completion");
@@ -191,6 +203,45 @@
     pump();
   }
 
+  // --------------------------------------------------------------------
+  // Zombie recovery fuse (defect 3). dismiss() clears the 10s timer and
+  // blocks every later dismissal path (`if (!active || closing) return`),
+  // so the only exit left is the island collapse's onSettle →
+  // surfaceClosed callback. The morph watchdog forces that settle, but if
+  // surfaceClosed is ever missed the card wedges forever: the queue stops
+  // pumping and the surface may stay stuck on the stale card. Healthy
+  // states always have a timer (showing) or resolve within the ~450ms
+  // collapse window (dismissed). A card that is neither timing out nor
+  // progressing for ZOMBIE_RECOVERY_MS is a zombie: force the reset
+  // through the normal surfaceClosed path — collapsing the island first
+  // when it still shows the stale completion surface — with a probe line
+  // so the recovery is visible in the real-machine log.
+  // --------------------------------------------------------------------
+
+  function checkZombieRecovery() {
+    if (!active || timer !== null) {
+      stuckSince = null;
+      return;
+    }
+    var now = Date.now();
+    if (stuckSince === null) {
+      stuckSince = now;
+      return;
+    }
+    if (now - stuckSince < ZOMBIE_RECOVERY_MS) return;
+    var session = active.sessionId;
+    var wasClosing = closing;
+    stuckSince = null;
+    probe("completion zombie-recovery session=" + session + " closing=" + wasClosing);
+    var island = window.OpenIslandIsland;
+    if (island && typeof island.collapse === "function" && typeof island.state === "function" &&
+        (island.state() === "open" || island.state() === "opening") &&
+        (!island.surface || island.surface() === "completion")) {
+      island.collapse("completion-zombie-recovery");
+    }
+    surfaceClosed("zombie-recovery", "completion");
+  }
+
   // Pointer-left retry (defect 2): the deferred queue resumes exactly when
   // the pointer crosses back out of the island's input region.
   (function setupPumpRetry() {
@@ -200,6 +251,9 @@
       pump();
     });
   })();
+
+  // Defect 3 heartbeat.
+  setInterval(checkZombieRecovery, ZOMBIE_CHECK_MS);
 
   window.OpenIslandDoneCard = {
     enqueue: enqueue,

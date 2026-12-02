@@ -29,6 +29,7 @@ function load() {
   const document = new Document(ids);
   document.getElementById("completion-empty").textContent = "完成";
   const timers = [];
+  const intervals = [];
   const presented = [];
   const collapsed = [];
   const pops = [];
@@ -72,6 +73,10 @@ function load() {
       return timers.length;
     },
     clearTimeout(id) { if (timers[id - 1]) timers[id - 1].cleared = true; },
+    setInterval(fn, delay) {
+      intervals.push({ fn, delay });
+      return intervals.length;
+    },
   };
   context.window = context;
   context.globalThis = context;
@@ -80,7 +85,7 @@ function load() {
   vm.runInContext(doneCardSource, context);
   const clock = { now: 1000 };
   return {
-    context, document, timers, presented, collapsed, pops, sanitizeCalls, probes, island, clock,
+    context, document, timers, intervals, presented, collapsed, pops, sanitizeCalls, probes, island, clock,
     emit(name) { (eventListeners[name] || []).slice().forEach((callback) => callback()); },
   };
 }
@@ -165,17 +170,25 @@ test("notifications wait while the user has the session list open", () => {
 
 test("cards queue while the GTK pointer is on the island and pump after it leaves", () => {
   const harness = load();
+  // User browsing the open list: pointer inside, island open.
+  harness.island.current = "open";
   harness.island.inside = true;
   harness.context.OpenIslandDoneCard.enqueue(notice("deferred"));
-  // Defect 2: the island is collapsed, but the pointer is still parked on
-  // it — the card must not present under the cursor.
   assert.deepEqual(harness.presented, []);
   assert.ok(harness.probes.some((summary) => summary.includes("pump deferred")));
   assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
+  // List collapsed (Esc/leave), cursor still parked on the surface.
+  harness.island.current = "closed";
+  harness.context.OpenIslandDoneCard.enqueue(notice("second"));
+  assert.deepEqual(harness.presented, []);
+  assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
+  // The pointer crosses out: the first card pumps, the second follows.
   harness.island.inside = false;
   harness.emit("island-pointer-left");
   assert.deepEqual(harness.presented, ["deferred"]);
   assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, true);
+  finishCurrent(harness);
+  assert.deepEqual(harness.presented, ["deferred", "second"]);
 });
 
 test("interrupt completion and duplicate delivery never pop a card", () => {
@@ -197,4 +210,52 @@ test("empty summary renders the default done label", () => {
   assert.equal(harness.document.getElementById("completion-empty").textContent, "完成");
   assert.equal(harness.document.getElementById("completion-empty").style.display, "");
   assert.equal(harness.document.getElementById("completion-markdown").style.display, "none");
+});
+
+test("a dismissed card that never receives surfaceClosed self-heals after 12s", () => {
+  const harness = load();
+  const done = harness.context.OpenIslandDoneCard;
+  done.enqueue(notice("zombie"));
+  // Timeout dismisses the card, but this harness's island stub never calls
+  // surfaceClosed — the exact wedge the fuse exists for (defect 3).
+  harness.timers[0].fn();
+  assert.equal(done.getState().active, "zombie");
+  assert.equal(done.getState().closing, true);
+  assert.equal(done.getState().hasTimer, false);
+  // First heartbeat stamps the stuck state; nothing happens before 12s.
+  harness.intervals.forEach((task) => task.fn());
+  harness.clock.now += 11999;
+  harness.intervals.forEach((task) => task.fn());
+  assert.equal(done.getState().active, "zombie");
+  harness.clock.now += 1;
+  harness.intervals.forEach((task) => task.fn());
+  assert.equal(done.getState().active, null);
+  assert.equal(done.getState().closing, false);
+  assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
+  assert.ok(harness.probes.some((summary) => summary.includes("zombie-recovery session=zombie")));
+});
+
+test("a healthy card showing its 10s timer never trips the zombie fuse", () => {
+  const harness = load();
+  const done = harness.context.OpenIslandDoneCard;
+  done.enqueue(notice("healthy"));
+  harness.clock.now += 60000;
+  harness.intervals.forEach((task) => task.fn());
+  assert.equal(done.getState().active, "healthy");
+  assert.equal(done.getState().closing, false);
+  assert.deepEqual(harness.collapsed, []);
+  harness.probes.forEach((summary) => {
+    assert.equal(summary.includes("zombie-recovery"), false);
+  });
+});
+
+test("a normal dismiss + surfaceClosed cycle never trips the zombie fuse", () => {
+  const harness = load();
+  const done = harness.context.OpenIslandDoneCard;
+  done.enqueue(notice("normal"));
+  harness.timers[0].fn(); // timeout → dismiss → collapse
+  finishCurrent(harness); // surfaceClosed arrives right after the morph
+  harness.clock.now += 60000;
+  harness.intervals.forEach((task) => task.fn());
+  assert.ok(harness.probes.some((summary) => summary.includes("zombie-recovery")) === false);
 });
