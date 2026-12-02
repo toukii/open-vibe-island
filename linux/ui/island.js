@@ -803,6 +803,10 @@
       probe("panel open reason=" + reason + " rect=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) + counts);
     });
 
+    // The first measure ran on freshly mutated DOM; re-measure after layout
+    // settles so a short read cannot clip the last row (feedback round 7).
+    scheduleExpandRemeasure();
+
     pushBounds(true, target);
     pillEl.classList.add("hidden");
   }
@@ -847,6 +851,42 @@
     pillEl.classList.remove("hidden");
   }
 
+  // --------------------------------------------------------------------
+  // Height auto-heal (feedback round 7): the expand-time measurement ran
+  // before the freshly reconciled rows fully settled — the real-machine log
+  // shows the SAME content measuring 178px on one expand and 153px on the
+  // next, the short one clipping the last row ("展示不全"). Whatever the
+  // WebKit layout timing cause, the panel height must track the CONTENT, so
+  // a ResizeObserver re-measures whenever #sections (or the completion
+  // card) actually lays out at a different height, and expand schedules a
+  // double-rAF re-measure as well. retargetOpen already no-ops on deltas
+  // under 1px, so this is quiet when nothing moves.
+  // --------------------------------------------------------------------
+  function remeasureOpenSurface() {
+    if (state !== "open" && state !== "opening") return;
+    retargetOpen(surfaceMode === "completion" ? measureCompletionRect() : measureOpenRect());
+  }
+
+  function setupHeightAutoHeal() {
+    if (typeof ResizeObserver !== "function") return; // very old WebKit: keep legacy behavior
+    var observer = new ResizeObserver(function () {
+      // Runs after layout, so measureOpenRect sees settled row heights.
+      remeasureOpenSurface();
+    });
+    observer.observe(sectionsEl);
+    if (completionCardEl) observer.observe(completionCardEl);
+    if (emptyEl && emptyEl !== sectionsEl) observer.observe(emptyEl);
+  }
+
+  function scheduleExpandRemeasure() {
+    if (typeof requestAnimationFrame !== "function") return;
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        remeasureOpenSurface();
+      });
+    });
+  }
+
   function panelCountsLine() {
     var byPhase = {};
     (lastSnapshot && lastSnapshot.listSessions || []).forEach(function (s) {
@@ -861,6 +901,8 @@
   function retargetOpen(newRect) {
     if (state !== "open" && state !== "opening") return;
     if (Math.abs(newRect.h - toRect.h) < 1 && newRect.w === toRect.w) return;
+    probe("panel retarget from=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) +
+      " to=" + Math.round(newRect.w) + "x" + Math.round(newRect.h));
     pushBounds(true, newRect);
     animateRect(newRect, function (onUpdate, onSettle) {
       var spring = new window.OpenIslandSpring.Spring({
@@ -1024,6 +1066,7 @@
     setBodyState("closed");
     setupDismiss();
     setupPointerLeave();
+    setupHeightAutoHeal();
     setupCloseButton();
     setupRowJump();
 
