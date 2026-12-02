@@ -121,6 +121,22 @@
     if (hoverUnlisten) hoverUnlisten();
   }
 
+  // --------------------------------------------------------------------
+  // Pump pointer guard (defect 2): pump() used to check only the island
+  // state, so a card could present the moment a list collapse settled
+  // while the pointer was still parked on the island — the card covered
+  // whatever the user was reading, and completion mode blocks the
+  // pointer-leave dismissal, so it read as "the list went away and the
+  // island won't collapse". While the GTK pointer is inside the island's
+  // input region the queue simply waits; the island-pointer-left crossing
+  // (retry listener at the bottom) pumps again.
+  // --------------------------------------------------------------------
+
+  function pointerInsideIsland() {
+    var island = window.OpenIslandIsland;
+    return Boolean(island && typeof island.pointerInside === "function" && island.pointerInside());
+  }
+
   function dismiss(reason) {
     if (!active || closing) return;
     clearTimer();
@@ -134,6 +150,10 @@
     if (active || closing || !queue.length) return;
     var island = window.OpenIslandIsland;
     if (!island || typeof island.presentCompletion !== "function" || island.state() !== "closed") return;
+    if (pointerInsideIsland()) {
+      probe("completion pump deferred session=" + queue[0].sessionId + " queued=" + queue.length + " reason=pointer-inside");
+      return;
+    }
     active = queue.shift();
     render(active);
     if (window.OpenIslandPill) window.OpenIslandPill.pop(active.sessionId, "completion");
@@ -170,6 +190,16 @@
     updateQueue();
     pump();
   }
+
+  // Pointer-left retry (defect 2): the deferred queue resumes exactly when
+  // the pointer crosses back out of the island's input region.
+  (function setupPumpRetry() {
+    var tauri = window.__TAURI__;
+    if (!tauri || !tauri.event || typeof tauri.event.listen !== "function") return;
+    tauri.event.listen("island-pointer-left", function () {
+      pump();
+    });
+  })();
 
   window.OpenIslandDoneCard = {
     enqueue: enqueue,

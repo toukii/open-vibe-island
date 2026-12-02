@@ -168,3 +168,13 @@ test("sticky DOM hover no longer suppresses a genuine outside blur", () => {
   harness.curves[harness.curves.length - 1].options.onSettle();
   assert.ok(harness.probes.includes("panel closed reason=click-outside"));
 });
+
+test("pointerInside exposes the GTK crossing state for the done-card pump guard", () => {
+  const harness = load();
+  assert.equal(harness.context.OpenIslandIsland.pointerInside(), false);
+  harness.emit("island-pointer-entered");
+  assert.equal(harness.context.OpenIslandIsland.pointerInside(), true);
+  harness.emit("island-pointer-left");
+  assert.equal(harness.context.OpenIslandIsland.pointerInside(), false);
+  assert.ok(harness.probes.includes("GTK pointer-entered state=closed surface=list"));
+});

@@ -38,8 +38,10 @@ function load() {
   const island = {
     current: "closed",
     surfaceMode: "list",
+    inside: false,
     state() { return this.current; },
     surface() { return this.surfaceMode; },
+    pointerInside() { return this.inside; },
     presentCompletion(item) { presented.push(item.sessionId); this.current = "open"; this.surfaceMode = "completion"; },
     collapse(reason) { collapsed.push(reason); this.current = "closed"; this.surfaceMode = "list"; },
   };
@@ -159,6 +161,21 @@ test("notifications wait while the user has the session list open", () => {
   harness.island.current = "closed";
   harness.context.OpenIslandDoneCard.surfaceClosed("esc", "list");
   assert.deepEqual(harness.presented, ["queued"]);
+});
+
+test("cards queue while the GTK pointer is on the island and pump after it leaves", () => {
+  const harness = load();
+  harness.island.inside = true;
+  harness.context.OpenIslandDoneCard.enqueue(notice("deferred"));
+  // Defect 2: the island is collapsed, but the pointer is still parked on
+  // it — the card must not present under the cursor.
+  assert.deepEqual(harness.presented, []);
+  assert.ok(harness.probes.some((summary) => summary.includes("pump deferred")));
+  assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, false);
+  harness.island.inside = false;
+  harness.emit("island-pointer-left");
+  assert.deepEqual(harness.presented, ["deferred"]);
+  assert.equal(harness.context.OpenIslandDoneCard.getState().hasTimer, true);
 });
 
 test("interrupt completion and duplicate delivery never pop a card", () => {

@@ -128,6 +128,13 @@
   // remap the Wayland input region or churn GTK keyboard focus.
   var lastPushedBounds = null;
   var pointerLeaveTimer = null;
+  // GTK crossing truth: is the pointer inside the island's input region?
+  // Maintained from island-pointer-entered / island-pointer-left (GDK
+  // enter/leave-notify, layer_shell.rs). DOM :hover / pointerenter are NOT
+  // consulted — they stick on layer surfaces. Exposed for the done-card
+  // pump guard: a completion card must not present under a hovering
+  // pointer.
+  var pointerInside = false;
 
   function cancelPointerLeave() {
     if (pointerLeaveTimer !== null) {
@@ -149,8 +156,13 @@
   function setupPointerLeave() {
     var tauri = window.__TAURI__;
     if (!tauri || !tauri.event || typeof tauri.event.listen !== "function") return;
-    tauri.event.listen("island-pointer-entered", cancelPointerLeave);
+    tauri.event.listen("island-pointer-entered", function () {
+      pointerInside = true;
+      probe("GTK pointer-entered state=" + state + " surface=" + surfaceMode);
+      cancelPointerLeave();
+    });
     tauri.event.listen("island-pointer-left", function () {
+      pointerInside = false;
       probe("GTK pointer-left state=" + state + " surface=" + surfaceMode);
       if (!pointerLeaveAllowed()) return;
       cancelPointerLeave();
@@ -1028,6 +1040,10 @@
     renderSnapshot: renderSnapshot,
     state: function () { return state; },
     surface: function () { return surfaceMode; },
+    // GTK crossing truth for the done-card pump guard (defect 2): true while
+    // the pointer is inside the island's input region — pill or expanded
+    // shape alike.
+    pointerInside: function () { return pointerInside; },
   };
 
   init();
