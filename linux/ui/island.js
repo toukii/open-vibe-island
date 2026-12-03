@@ -65,6 +65,16 @@
  * the wallpaper"). .panel-surface also dropped will-change: opacity —
  * no permanent compositing layer, so row hovers repaint only the row's
  * rect and the header stops flickering.
+ *
+ * Feedback round 11: the settle-only lifecycle left the TRANSITION
+ * windows (expand morph, collapse morph, height retargets) riding
+ * exactly the per-frame writes round 10 distrusted — the silhouette
+ * could blink out at the top while the pointer travelled pill → list.
+ * The backdrop is now RESIDENT through the whole interaction: shown on
+ * the morph's first frame at the rect the SVG already paints, following
+ * every animation frame (integer-dedupe geometry writes), and hidden
+ * only after the collapse has fully settled back onto the closed pill.
+ * See the backing section below for the write-policy evaluation.
  */
 
 (function () {
@@ -237,55 +247,99 @@
       surface.style.setProperty("--surface-w", rect.w + "px");
       surface.style.setProperty("--surface-r", rect.r + "px");
     });
+    // The resident backing follows the SAME rect every frame (round 11):
+    // per-animation-frame, integer-dedupe, no-op while hidden (closed /
+    // completion surface). This one call covers every morph update, every
+    // retarget frame and every settle — the ink can never fall behind the
+    // shape.
+    trackBackdrop(rect);
   }
 
   // --------------------------------------------------------------------
-  // Steady-state backing (feedback round 10): while OPEN, the panel's ink
-  // must not depend on the per-frame morph writes. The SVG path and
-  // .panel-surface::before follow the animation — and per-frame geometry
-  // rewrites on the (formerly will-change-composited) surface left the
-  // real machine with a partially unpainted layer: rows' hover cards and
-  // the close button painted while the ink and the header stayed
-  // transparent ("bare rows floating on the wallpaper"). #panel-backdrop
-  // is a plain, never-composited layer that unconditionally covers the
-  // FULL open rect (header included). Lifecycle: shown at the expand
-  // settle — the exact rect the morph just landed on, so the handoff is
-  // pixel-identical — hidden at collapse start, clamped DOWN when a
-  // retarget shrinks the panel (the morph ink still covers the growth
-  // direction), exact height written once per settled rect. Never per
-  // animation frame.
+  // Resident panel backing (feedback rounds 10 → 11). Round 10 moved the
+  // steady OPEN ink onto #panel-backdrop — a plain, never-composited
+  // layer — because WebKitGTK does not reliably repaint a resized
+  // composited layer: the cross-fading .panel-surface was left partially
+  // unpainted ("bare rows floating on the wallpaper", header gone). But
+  // round 10 showed the layer only at the expand SETTLE and dropped it at
+  // collapse start, so the transition windows themselves (expand ~0.42s,
+  // collapse ~0.3s, height retargets) still rode exactly the per-frame
+  // SVG-path/::before writes the fix existed to avoid — the user kept
+  // seeing the top of the silhouette blink while moving pill → list.
+  //
+  // Round 11: the backing is resident through the whole interaction.
+  //   shown  — on the morph's FIRST frame, at the rect the SVG paints
+  //             right now (pixel-identical appearance, no pop);
+  //   follow — every animation frame, left/width/height/bottom-radius
+  //             matching the interpolated rect (the same parametric
+  //             family as OpenIslandShapes.islandPath: flat top, bottom
+  //             radius r), so no frame of the transition lacks an
+  //             opaque dark base wherever the island exists;
+  //   hidden — only AFTER the collapse has fully settled, when the SVG
+  //             already paints the identical closed-pill rect.
+  //
+  // Write policy, evaluated against the round-10 compositing fear:
+  //   - Per-frame writes are SAFE here precisely because this element
+  //     never rides a compositor layer (no transform/opacity/filter/
+  //     will-change/transition — pill.css forbids them). height/left/
+  //     width/border-radius changes are main-thread layout + solid-fill
+  //     repaint: the reliable path, unlike the composited surface that
+  //     glitched. This is the same property that made the round-10 fix
+  //     work at all.
+  //   - A throttle (every 3 frames / Δ>8px) would lag the moving edge —
+  //     growth leaves an uncovered strip exactly while the composited
+  //     cross-fade is most likely to drop ink, shrink pokes below the
+  //     silhouette; "anchor at the start height, correct at the end" is
+  //     off by the whole travel distance. Both re-open the empty window
+  //     they exist to close.
+  //   - Chosen: exact follow, throttled only by integer dedupe — the
+  //     spring tail writes sub-pixel deltas that round to unchanged
+  //     values and cost nothing.
   // --------------------------------------------------------------------
 
   function backdropShown() {
     return Boolean(backdropEl && backdropEl.classList.contains("shown"));
   }
 
-  function setBackdropHeight(rect) {
+  // Integer-dedupe geometry write. border-radius must be written in its
+  // normalized form ("0px 0px 22px 22px") or browsers re-serialize the
+  // shorthand on read and defeat the dedupe.
+  function writeBackdropGeometry(rect) {
     if (!backdropEl) return;
     var height = Math.round(rect.h) + "px";
+    var left = Math.round(rect.x) + "px";
+    var width = Math.round(rect.w) + "px";
+    var radius = "0px 0px " + Math.round(rect.r) + "px " + Math.round(rect.r) + "px";
     if (backdropEl.style.height !== height) backdropEl.style.height = height;
+    if (backdropEl.style.left !== left) backdropEl.style.left = left;
+    if (backdropEl.style.width !== width) backdropEl.style.width = width;
+    if (backdropEl.style.borderRadius !== radius) backdropEl.style.borderRadius = radius;
+  }
+
+  function trackBackdrop(rect) {
+    if (!backdropShown()) return;
+    writeBackdropGeometry(rect);
   }
 
   function showBackdrop(rect) {
     if (!backdropEl) return;
-    setBackdropHeight(rect);
+    var wasHidden = !backdropShown();
+    writeBackdropGeometry(rect);
     backdropEl.classList.add("shown");
+    if (wasHidden) {
+      // Real-machine evidence: the resident ink's appearance bracketing
+      // the morph start / panel-open probe lines.
+      probe(
+        "backdrop shown rect=" + Math.round(rect.w) + "x" + Math.round(rect.h) +
+          " at x=" + Math.round(rect.x) + " r=" + Math.round(rect.r)
+      );
+    }
   }
 
   function hideBackdrop() {
     if (!backdropEl) return;
+    if (backdropShown()) probe("backdrop hidden");
     backdropEl.classList.remove("shown");
-  }
-
-  // A shrinking retarget must retract the steady ink immediately — the
-  // morphing ::before shrinks over 0.42s and the backdrop would otherwise
-  // poke out below the collapsing silhouette. A growing retarget leaves
-  // the backdrop at the old height and lets the morph ink cover the
-  // growth; the retarget's own settle then lands the exact height.
-  function clampBackdropDown(rect) {
-    if (!backdropShown()) return;
-    var current = parseFloat(backdropEl.style.height) || 0;
-    if (rect.h < current) setBackdropHeight(rect);
   }
 
   function currentRect() {
@@ -337,12 +391,12 @@
       if (driver) driver.cancel();
       animator = null;
       lastPainted = toRect;
+      // applyRect lands the exact settled rect on the SVG, the surfaces and
+      // (when shown) the resident backing — the integer dedupe makes this
+      // free when the animator's last frame already painted the same
+      // rounded values. runDone then shows (expand, idempotent) or hides
+      // (collapse settle) the backdrop.
       applyRect(toRect);
-      // Steady ink tracks the settled rect — expand's settle shows the
-      // backdrop one call later (runDone), retargets land the exact height
-      // here. Collapse's toRect write is harmless: the backdrop is already
-      // hidden by then.
-      if (backdropShown()) setBackdropHeight(toRect);
       runDone();
     }
 
@@ -899,6 +953,14 @@
       "morph start expand from=" + Math.round(from.w) + "x" + Math.round(from.h) +
         " to=" + Math.round(target.w) + "x" + Math.round(target.h)
     );
+    if (!completion) {
+      // Round 11: the resident ink appears on the morph's FIRST frame, at
+      // the exact rect the SVG paints right now — pixel-identical, no pop —
+      // and then follows every frame via applyRect/trackBackdrop. The
+      // animation window no longer rides the per-frame morph writes alone;
+      // the top region stays solid from the first frame to the settle.
+      showBackdrop(from);
+    }
 
     animateRect(target, function (onUpdate, onSettle) {
       var spring = new window.OpenIslandSpring.Spring({
@@ -914,11 +976,12 @@
       setBodyState("open");
       pushBounds(true, toRect);
       expandedAt = Date.now();
-      // Steady-state ink takes over the moment the morph settles: same
-      // rect the ::before just painted, pixel-identical swap. The settle
-      // transfer (round 8) routes here even when a retarget interrupted
-      // the expand — toRect then reads the retarget's target, which is
-      // the rect the morph actually landed on.
+      // Land the resident ink on the exact settled rect — pixel-identical
+      // to what every morph frame already painted. Idempotent: the layer
+      // has been shown and following since the morph's first frame. The
+      // settle transfer (round 8) routes here even when a retarget
+      // interrupted the expand — toRect then reads the retarget's target,
+      // which is the rect the morph actually landed on.
       if (!completion) showBackdrop(toRect);
       var counts = panelCountsLine();
       probe("panel open reason=" + reason + " rect=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) + counts);
@@ -940,11 +1003,12 @@
     if (state === "closed" || state === "closing") return;
 
     cancelPointerLeave();
-    // Steady ink steps down before the shape starts shrinking: the
-    // morphing ::before covers the exact same rect at this instant, so
-    // the swap is invisible, and the backdrop can never linger as a
-    // full-rect ghost above the collapsing silhouette.
-    hideBackdrop();
+    // Round 11: the ink no longer steps down at collapse START. The
+    // backdrop follows the shrinking rect frame by frame (applyRect →
+    // trackBackdrop) and hides only at the closed settle, where the SVG
+    // already paints the identical pill rect — so the swap is
+    // pixel-identical in both directions and no frame of the collapse
+    // lacks the dark base.
     var closingSurface = surfaceMode;
     setBodyState("closing");
     var from = currentRect();
@@ -966,6 +1030,12 @@
       lastPainted = null;
       fromRect = toRect = CLOSED;
       applyRect(CLOSED);
+      // applyRect just landed the resident backing on the closed pill rect
+      // — the SVG paints the identical silhouette underneath — so hiding
+      // here (round 11: retained through the WHOLE collapse, hidden only
+      // at the settle) is pixel-identical. No-op when it was never shown
+      // (completion surface).
+      hideBackdrop();
       setSurfaceMode("list");
       probe("panel closed reason=" + reason);
       if (window.OpenIslandDoneCard) {
@@ -1027,10 +1097,11 @@
   function retargetOpen(newRect) {
     if (state !== "open" && state !== "opening") return;
     if (Math.abs(newRect.h - toRect.h) < 1 && newRect.w === toRect.w) return;
-    // Shrinks retract the steady ink now (it must not poke below the
-    // collapsing silhouette); growth is covered by the morph ink and
-    // lands on the backdrop at this retarget's settle.
-    clampBackdropDown(newRect);
+    // Round 11: the resident backing follows this retarget's own morph
+    // frame by frame (applyRect → trackBackdrop) — shrinks retract the ink
+    // in lockstep with the silhouette (no start-time clamp, no poke
+    // window), growth extends it with the shape (no uncovered strip), and
+    // the settle lands the exact rect.
     probe("panel retarget from=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) +
       " to=" + Math.round(newRect.w) + "x" + Math.round(newRect.h));
     pushBounds(true, newRect);

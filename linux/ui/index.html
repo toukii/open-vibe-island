@@ -68,15 +68,17 @@
       <path id="island-path" d="" fill="#0d0d0f" />
     </svg>
 
-    <!-- Steady-state panel ink (feedback round 10): a plain, non-composited
-         layer that unconditionally covers the FULL expanded rect (header +
-         list + footer) while the island is open. The SVG path and
-         .panel-surface::before carry the ink only through the morph —
-         per-frame geometry rewrites on a composited layer proved losable to
-         a WebKitGTK repaint glitch (bare rows floating on the wallpaper,
-         header missing). island.js shows this at the expand settle — same
-         rect the morph just landed on — and hides it when collapse starts.
-         Geometry is written once per settled rect, never per frame. -->
+    <!-- Resident panel ink (feedback rounds 10 → 11): a plain, non-composited
+         layer covering the island rect while the session list is up. Round 10
+         showed it only at the expand settle because per-frame geometry writes
+         on a COMPOSITED layer (.panel-surface with will-change) proved losable
+         to a WebKitGTK repaint glitch. Round 11 keeps it resident through the
+         whole interaction: shown on the morph's first frame at the rect the
+         SVG paints right now, following every animation frame (inline
+         left/width/height/bottom-radius, integer-dedupe), hidden only after
+         the collapse fully settles back onto the closed pill. Per-frame
+         writes are safe here precisely because this element never rides a
+         compositor layer — never give it opacity/transform/will-change. -->
     <div class="panel-backdrop" id="panel-backdrop" aria-hidden="true"></div>
 
     <!-- Collapsed surface -->
