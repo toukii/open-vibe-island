@@ -414,3 +414,11 @@ Claude usage setup is available from the app's Settings window and remains opt-i
 ## License
 
 [GPL v3](LICENSE)
+
+### Fork notice
+
+This repository is a fork of [open-vibe-island](https://github.com/Octane0411/open-vibe-island) — original work Copyright (C) 2026 Octane0411 and Open Island contributors, first published 2026-04-02.
+
+toukii maintains this fork at [toukii/open-vibe-island](https://github.com/toukii/open-vibe-island) and has substantially modified it since 2026-12-01. The `linux/` subtree (Wayland/Hyprland port) is new code, Copyright (C) 2026 toukii.
+
+The modified work — including all new code — remains licensed under the GNU General Public License, version 3. Third-party libraries under `linux/ui/vendor/` keep their own licenses.

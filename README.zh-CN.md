@@ -416,3 +416,11 @@ Claude usage 设置可在 app 设置窗口启用，保持 opt-in。bridge 会把
 ## License
 
 [GPL v3](LICENSE)
+
+### 复刻与修改声明
+
+本仓库复刻自 [open-vibe-island](https://github.com/Octane0411/open-vibe-island)——原始作品 Copyright (C) 2026 Octane0411 及 Open Island 贡献者，2026-04-02 首次发布。
+
+toukii 在 [toukii/open-vibe-island](https://github.com/toukii/open-vibe-island) 维护此复刻分支，自 2026-12-01 起进行了大量修改；`linux/` 子树（Wayland/Hyprland 移植）为全新代码，Copyright (C) 2026 toukii。
+
+修改后的作品——包括全部新增代码——仍以 GNU General Public License v3 发布；`linux/ui/vendor/` 下的第三方库保留其自身许可证。

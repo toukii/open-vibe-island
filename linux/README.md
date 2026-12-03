@@ -7,6 +7,13 @@ Linux 版 Open Island 的全部代码。macOS（Swift Package）零改动、零�
 会话列表 morph、审批与完成卡、跳回终端、进程活性、启动发现和三 agent 安装器。
 决策、真机证据与剩余缺口见 `docs/linux-port.md`；支持矩阵见 `docs/product.md`。
 
+> **许可与来源声明**：本目录全部代码为 toukii 全新编写（Copyright (C) 2026 toukii），
+> 属于 open-vibe-island 复刻分支的一部分；原项目为 Octane0411 的
+> [open-vibe-island](https://github.com/Octane0411/open-vibe-island)
+> （Copyright (C) 2026 Octane0411 及 Open Island 贡献者，2026-04-02 首次发布）。
+> 整体以 GNU General Public License v3 发布，见仓库根目录 [LICENSE](../LICENSE)。
+> `ui/vendor/` 下的第三方库保留其自身许可证。
+
 ## 目录
 
 ```
