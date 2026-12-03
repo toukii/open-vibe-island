@@ -622,3 +622,32 @@ DOM 自检探针（每次快照自动吐 dom state 行）定位：
 5 个新 shim 测试（转移/watchdog 路径/两种反转次序/settle 恰好一次）+ 压力
 E2E 三轮循环干净。诊断武器：dom state 探针常驻（含 surf/sections/rows/
 scroll/pill 可见性），后续「展示不全」类报告可直接对时刻查 DOM 真相。
+
+### 反馈修复轮 10（2026-12-03）：面板背景与动画解耦（用户「裸行浮空/头部闪烁」）
+
+**根因（三症状同源）**：展开态的墨色底依赖每帧重写的 morph 机制（#island-path
+的 d + .panel-surface 的 style.height/--surface-*），叠加 `will-change:
+opacity` 形成永久合成层且每帧被 resize——WebKitGTK 无法重绘被 resize 的
+合成层 backing store，只有后续变脏的区域（行 hover 卡、✕ hover 态）画得
+出来，墨色底与头部持续透明（= 裸行浮空在壁纸上、只剩 ✕ 按钮）；行 hover
+重绘还迫使整层重光栅化（= 头部闪烁）。DOM 层 rows/surf 实为恒定（r9 日志
+佐证），行数忽 1 忽 2 是部分绘制假象。
+
+**修复（28904ac / 8d50dd8）**：
+1. 新增 #panel-backdrop——永不合成的纯墨色层（z1、420 宽、底部 r22）：
+   settle 时以像素一致的 rect 显示（含轮 8 settle-transfer 路径），collapse
+   开始即隐藏，高度只在 settle 时写一次（不逐帧）；dom state 探针新增
+   back= 字段作真机证据；
+2. 移除 .panel-surface 的 will-change: opacity（过渡期间照常合成，结束后
+   回归普通绘制，行 hover 只弄脏行矩形）。
+
+**验证**：node --test 34/34（10 个新 backdrop 测试）；Chromium 布局台架：
+backdrop rect=420x153 @y=0 覆盖 header、5 次相同快照 rows 恒为 [2,2,2,2,2]、
+will-change 已移除；cargo test 106 绿。真机 vpointer E2E 因合成器虚拟指针
+投递再次失效未跑（时好时坏的环境问题，DOM 真相与台架已覆盖），留用户
+验收：hover 展开应恒为完整面板（SESSIONS 头+计数+✕ 常在）、行间移动头部
+不闪、行数稳定。
+
+**仓库事故记录**：并行 Claude 会话于 08:40 提交 b21fe4a（GPL license 头）
+误卷入开发中文件，已无破坏性拆分并以原信息重建为 a42c95d。教训：同一
+worktree 内并行 agent 会话会互相卷提交——后续并行会话务必分开 worktree。
