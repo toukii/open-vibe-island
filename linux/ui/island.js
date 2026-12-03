@@ -220,12 +220,34 @@
   }
 
   function animateRect(target, driverFactory, onDone) {
+    // Settle transfer (feedback round 8, state-machine hole): when a retarget
+    // cancels an in-flight expand, the expand's onDone (which flips state to
+    // "open" and arms the dismiss entries) used to die with it — the machine
+    // stuck in "opening" forever (pointer-leave dead, panel half-faded).
+    // The interrupted expand's settle now survives: it transfers to THIS
+    // animator and runs when this one finishes. Reversals keep the original
+    // semantics — a collapse (this or interrupted) never inherits or begets
+    // an expand settle: its closed-settle is the final word.
+    var inheritedDone = null;
+    if (
+      animator &&
+      typeof animator.pendingDone === "function" &&
+      !animator.isCollapse
+    ) {
+      inheritedDone = animator.pendingDone;
+    }
+    if (target === CLOSED) inheritedDone = null;
     cancelAnimator();
     fromRect = currentRect();
     toRect = target;
     var driver = null;
     var watchdog = null;
     var finished = false;
+
+    function runDone() {
+      if (inheritedDone) inheritedDone();
+      if (onDone) onDone();
+    }
 
     function finish() {
       if (finished) return;
@@ -235,7 +257,7 @@
       animator = null;
       lastPainted = toRect;
       applyRect(toRect);
-      if (onDone) onDone();
+      runDone();
     }
 
     driver = driverFactory(function (progress) {
@@ -250,6 +272,8 @@
         if (watchdog !== null) clearTimeout(watchdog);
         if (driver) driver.cancel();
       },
+      pendingDone: runDone,
+      isCollapse: target === CLOSED,
     };
     watchdog = setTimeout(function () {
       probe("morph watchdog committed target=" + Math.round(target.w) + "x" + Math.round(target.h));
@@ -984,6 +1008,46 @@
   // Snapshot entry point (called by pill.js's listener)
   // --------------------------------------------------------------------
 
+  // Diagnostic dump (feedback round 8): one compact log line per snapshot
+  // push carrying the LIVE DOM truth — surface height, section titles, row
+  // geometry, scroll state, pill layer. Runs without user interaction (the
+  // 30s ticker pushes snapshots), so any "展示不全" report can be matched
+  // against what the DOM actually holds at that moment.
+  var lastDomDumpMs = 0;
+  function dumpDomState() {
+    try {
+      var now = Date.now();
+      if (now - lastDomDumpMs < 5000) return;
+      lastDomDumpMs = now;
+      var body = document.body;
+      var surface = document.getElementById("panel-surface");
+      var scroll = document.getElementById("panel-scroll");
+      var rows = sectionsEl ? sectionsEl.querySelectorAll(".row") : [];
+      var secs = sectionsEl ? sectionsEl.querySelectorAll(".section-header") : [];
+      var rowBits = [];
+      for (var i = 0; i < rows.length && i < 8; i++) {
+        var r = rows[i];
+        rowBits.push(Math.round(r.offsetTop) + "/" + Math.round(r.offsetHeight) + "px" +
+          (r.style.display === "none" || r.classList.contains("hidden") ? "/HIDDEN" : ""));
+      }
+      var sectionBits = [];
+      for (var j = 0; j < secs.length; j++) {
+        sectionBits.push((secs[j].getAttribute("data-section") || secs[j].textContent || "?").toString().trim().slice(0, 14));
+      }
+      probe(
+        "dom state=" + (body.getAttribute("data-island") || "?") +
+        "/" + (body.getAttribute("data-surface") || "?") +
+        " surf=" + (surface ? Math.round(parseFloat(surface.style.height) || 0) : "?") + "px" +
+        " pill=" + (pillEl && pillEl.classList.contains("hidden") ? "hidden" : "visible") +
+        " sections=[" + sectionBits.join(",") + "]" +
+        " rows=" + rows.length + "[" + rowBits.join(" ") + "]" +
+        " scroll=" + (scroll ? Math.round(scroll.scrollTop) + "/" + Math.round(scroll.clientHeight) + "/" + Math.round(scroll.scrollHeight) : "?")
+      );
+    } catch (error) {
+      probe("dom dump failed: " + error.message);
+    }
+  }
+
   function renderSnapshot(snapshot) {
     lastSnapshot = snapshot;
     if (!snapshot) return;
@@ -995,6 +1059,7 @@
         retargetOpen(measureOpenRect());
       }
     }
+    dumpDomState();
   }
 
   // --------------------------------------------------------------------
