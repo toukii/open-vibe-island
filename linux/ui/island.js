@@ -56,6 +56,15 @@
  *   opacity + pointer-events only, which also makes every fade run
  *   deterministically instead of being skipped when a layer re-enters
  *   from display:none.
+ *
+ * Feedback round 10: the OPEN panel's steady ink no longer rides the
+ * per-frame morph writes at all — #panel-backdrop (plain, never
+ * composited) unconditionally covers the full expanded rect from the
+ * expand settle until collapse starts, because WebKitGTK can leave a
+ * resized composited layer partially unpainted ("bare rows floating on
+ * the wallpaper"). .panel-surface also dropped will-change: opacity —
+ * no permanent compositing layer, so row hovers repaint only the row's
+ * rect and the header stops flickering.
  */
 
 (function () {
@@ -117,6 +126,7 @@
 
   var bodyEl = document.body;
   var pathEl = document.getElementById("island-path");
+  var backdropEl = document.getElementById("panel-backdrop");
   var pillEl = document.getElementById("pill");
   var panelSurfaceEl = document.getElementById("panel-surface");
   var completionSurfaceEl = document.getElementById("completion-surface");
@@ -229,6 +239,55 @@
     });
   }
 
+  // --------------------------------------------------------------------
+  // Steady-state backing (feedback round 10): while OPEN, the panel's ink
+  // must not depend on the per-frame morph writes. The SVG path and
+  // .panel-surface::before follow the animation — and per-frame geometry
+  // rewrites on the (formerly will-change-composited) surface left the
+  // real machine with a partially unpainted layer: rows' hover cards and
+  // the close button painted while the ink and the header stayed
+  // transparent ("bare rows floating on the wallpaper"). #panel-backdrop
+  // is a plain, never-composited layer that unconditionally covers the
+  // FULL open rect (header included). Lifecycle: shown at the expand
+  // settle — the exact rect the morph just landed on, so the handoff is
+  // pixel-identical — hidden at collapse start, clamped DOWN when a
+  // retarget shrinks the panel (the morph ink still covers the growth
+  // direction), exact height written once per settled rect. Never per
+  // animation frame.
+  // --------------------------------------------------------------------
+
+  function backdropShown() {
+    return Boolean(backdropEl && backdropEl.classList.contains("shown"));
+  }
+
+  function setBackdropHeight(rect) {
+    if (!backdropEl) return;
+    var height = Math.round(rect.h) + "px";
+    if (backdropEl.style.height !== height) backdropEl.style.height = height;
+  }
+
+  function showBackdrop(rect) {
+    if (!backdropEl) return;
+    setBackdropHeight(rect);
+    backdropEl.classList.add("shown");
+  }
+
+  function hideBackdrop() {
+    if (!backdropEl) return;
+    backdropEl.classList.remove("shown");
+  }
+
+  // A shrinking retarget must retract the steady ink immediately — the
+  // morphing ::before shrinks over 0.42s and the backdrop would otherwise
+  // poke out below the collapsing silhouette. A growing retarget leaves
+  // the backdrop at the old height and lets the morph ink cover the
+  // growth; the retarget's own settle then lands the exact height.
+  function clampBackdropDown(rect) {
+    if (!backdropShown()) return;
+    var current = parseFloat(backdropEl.style.height) || 0;
+    if (rect.h < current) setBackdropHeight(rect);
+  }
+
   function currentRect() {
     // The last painted rect is exactly where the animation stands.
     return lastPainted ? lastPainted : (state === "closed" ? CLOSED : toRect);
@@ -279,6 +338,11 @@
       animator = null;
       lastPainted = toRect;
       applyRect(toRect);
+      // Steady ink tracks the settled rect — expand's settle shows the
+      // backdrop one call later (runDone), retargets land the exact height
+      // here. Collapse's toRect write is harmless: the backdrop is already
+      // hidden by then.
+      if (backdropShown()) setBackdropHeight(toRect);
       runDone();
     }
 
@@ -814,6 +878,11 @@
     cancelPointerLeave();
     var completion = mode === "completion";
     setSurfaceMode(completion ? "completion" : "list");
+    if (completion) {
+      // The completion surface carries its own ink; the steady-state
+      // backdrop belongs to the session list only.
+      hideBackdrop();
+    }
     if (!completion) {
       renderPanel(lastSnapshot || { listSessions: [], serverNowMs: Date.now() });
     }
@@ -845,6 +914,12 @@
       setBodyState("open");
       pushBounds(true, toRect);
       expandedAt = Date.now();
+      // Steady-state ink takes over the moment the morph settles: same
+      // rect the ::before just painted, pixel-identical swap. The settle
+      // transfer (round 8) routes here even when a retarget interrupted
+      // the expand — toRect then reads the retarget's target, which is
+      // the rect the morph actually landed on.
+      if (!completion) showBackdrop(toRect);
       var counts = panelCountsLine();
       probe("panel open reason=" + reason + " rect=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) + counts);
     });
@@ -865,6 +940,11 @@
     if (state === "closed" || state === "closing") return;
 
     cancelPointerLeave();
+    // Steady ink steps down before the shape starts shrinking: the
+    // morphing ::before covers the exact same rect at this instant, so
+    // the swap is invisible, and the backdrop can never linger as a
+    // full-rect ghost above the collapsing silhouette.
+    hideBackdrop();
     var closingSurface = surfaceMode;
     setBodyState("closing");
     var from = currentRect();
@@ -947,6 +1027,10 @@
   function retargetOpen(newRect) {
     if (state !== "open" && state !== "opening") return;
     if (Math.abs(newRect.h - toRect.h) < 1 && newRect.w === toRect.w) return;
+    // Shrinks retract the steady ink now (it must not poke below the
+    // collapsing silhouette); growth is covered by the morph ink and
+    // lands on the backdrop at this retarget's settle.
+    clampBackdropDown(newRect);
     probe("panel retarget from=" + Math.round(toRect.w) + "x" + Math.round(toRect.h) +
       " to=" + Math.round(newRect.w) + "x" + Math.round(newRect.h));
     pushBounds(true, newRect);
@@ -1060,6 +1144,9 @@
         "dom state=" + (body.getAttribute("data-island") || "?") +
         "/" + (body.getAttribute("data-surface") || "?") +
         " surf=" + (surface ? Math.round(parseFloat(surface.style.height) || 0) : "?") + "px" +
+        " back=" + (backdropShown()
+          ? Math.round(parseFloat(backdropEl.style.height) || 0) + "px"
+          : "off") +
         " pill=" + (pillEl && pillEl.classList.contains("hidden") ? "hidden" : "visible") +
         " sections=[" + sectionBits.join(",") + "]" +
         " rows=" + rows.length + "[" + rowBits.join(" ") + "]" +

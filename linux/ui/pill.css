@@ -96,6 +96,40 @@ body {
 }
 
 /* ---------------------------------------------------------------------------
+ * Steady-state panel backing (feedback round 10).
+ *
+ * The morph ink — the per-frame SVG path + .panel-surface::before — proved
+ * LOSABLE on the real machine: with the pointer resting on the expanded
+ * list, WebKitGTK left the resized composited layer's backing store
+ * partially unpainted (rows' hover cards and the ✕ pill painted, the ink
+ * and the header did not — "bare rows floating on the wallpaper"). The
+ * settled panel therefore gets its own plain, non-composited ink layer:
+ * #panel-backdrop is shown at the expand settle (pixel-identical rect to
+ * the one the morph just landed on, so the handoff is invisible), hidden
+ * at collapse start, and its height is written ONCE per settled rect —
+ * never per animation frame. It is unconditional cover for the ENTIRE
+ * open rect (header + list + footer) and cannot be dropped by a
+ * compositor glitch, because it never rides one.
+ * ------------------------------------------------------------------------- */
+
+.panel-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 420px;
+  height: 0; /* island.js writes the settled rect height once */
+  z-index: 1;
+  display: none;
+  background: var(--ink);
+  border-radius: 0 0 22px 22px;
+  pointer-events: none;
+}
+
+.panel-backdrop.shown {
+  display: block;
+}
+
+/* ---------------------------------------------------------------------------
  * Collapsed pill content (S2, unchanged visuals — V6ClosedPill external mode)
  * ------------------------------------------------------------------------- */
 

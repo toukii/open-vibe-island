@@ -68,7 +68,7 @@ class Clock {
 
 function load() {
   const ids = [
-    "island-path", "pill", "panel-surface", "completion-surface", "completion-card",
+    "island-path", "pill", "panel-surface", "panel-backdrop", "completion-surface", "completion-card",
     "panel", "sections", "overview", "panel-empty", "panel-close",
   ];
   const document = new Document(ids);
