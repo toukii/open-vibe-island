@@ -1,3 +1,7 @@
+# This file is part of Open Island (Linux port) - Wayland/Hyprland
+# companion for AI coding agents, based on Open Island.
+# Copyright (C) 2026 toukii. SPDX-License-Identifier: GPL-3.0
+
 [workspace]
 resolver = "2"
 members = [
