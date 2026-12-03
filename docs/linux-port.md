@@ -651,3 +651,54 @@ will-change 已移除；cargo test 106 绿。真机 vpointer E2E 因合成器虚
 **仓库事故记录**：并行 Claude 会话于 08:40 提交 b21fe4a（GPL license 头）
 误卷入开发中文件，已无破坏性拆分并以原信息重建为 a42c95d。教训：同一
 worktree 内并行 agent 会话会互相卷提交——后续并行会话务必分开 worktree。
+
+### 反馈修复轮 11（2026-12-03）：动画窗口空底（用户「药丸消失/闪烁」）
+
+**用户验收标准（逐字）**：「鼠标离开药丸，焦点在 session 列表时，药丸不要
+消失。只有鼠标焦点离开刘海屏（包括 session 列表），收敛到药丸。整个过程，
+刘海屏都不会消失！」——即：指针在岛内任何位置（药丸区/头部/行/行间隙）岛
+完整可见；只有指针完全离开展开矩形 + 300ms 宽限才收起；全程岛形剪影无
+空窗，含 morph 动画期间。
+
+**根因（动画窗口空底）**：轮 10 把 #panel-backdrop 的生命周期限定为
+「expand settle 时显示、collapse 开始即隐藏、收缩 retarget 立即 clamp」。
+稳态修复成立（r10 日志 back=114px 恒定），但三个**过渡窗口**里的墨色底依
+然缺席：
+
+1. 展开 morph 窗口（~0.42s spring）：backdrop 隐藏，墨色全靠每帧重写的
+   SVG path + 正在交叉淡入的 .panel-surface::before——该 0.18s 内 surface
+   是合成层且逐帧被 resize，正是轮 10 定义的 WebKitGTK 丢墨条件；
+2. 收缩 morph 窗口（~0.3s）：collapse 开始即隐藏 backdrop，同上；
+3. 增长 retarget 窗口（快照到达/高度自愈）：backdrop 停在旧高度，增长条
+   带只靠 morph 墨。
+
+用户从药丸位置挪向列表行时恰横穿这些窗口 → 顶部区域（原药丸位、现面板头
+部）闪烁/透明。「药丸消失」即此空窗。轮 8 的 settle 转移、轮 10 的稳态解耦
+都各自正确，但都只覆盖稳态端点，没覆盖端点之间的帧。
+
+**修复（backdrop 全程常驻）**：
+1. **首帧显示**：expand(list) 在 morph 第一帧即 showBackdrop(currentRect())
+   ——写入此刻 SVG 正在绘制的矩形（含 x/w/h/r 四值），像素一致、无跳变；
+2. **逐帧跟随**：applyRect 内统一 trackBackdrop(rect)——backdrop 的
+   left/width/height/底圆角随插值矩形逐帧写入（整数去重：值未变不写）。
+   写策略评估：对**永不合成**的纯色层（无 transform/opacity/will-change/
+   transition），每帧几何写 = 主线程布局+实心重绘，恰是可靠路径（轮 10 修
+   复本身依赖的同一性质）；「每 3 帧/Δ>8px 节流」会让增长边留未盖条带、
+   收缩边向下 poke，「锚定起点+结束校正」偏差等于全程行程——两者都重新打
+   开它们要关的空窗，故弃用。border-radius 必须写规范化形式（0px 0px 22px
+   22px）否则浏览器重序列化导致去重失效；
+3. **settle 才隐藏**：collapse 开始不再隐藏；closed settle 时 applyRect
+   (CLOSED) 先把 SVG 落到药丸矩形、backdrop 同帧隐藏——双向像素一致，
+   收缩全程 0.3s 内深色底常在；收缩 retarget 的 clampBackdropDown 删除
+   （lockstep 跟随既不 poke 也无未盖条带）；
+4. 真机证据：showBackdrop/hideBackdrop 的出现/隐藏转移探针
+   （backdrop shown rect=… / backdrop hidden）与既有 morph start/panel
+   open/closed、dom state back= 行组成完整时间线；
+5. completion 面维持轮 10 语义（自带墨，不骑 backdrop）。
+
+**验证**：node --test 37/37（重写 3 个轮 10 生命周期断言，新增动画帧不变
+式/收缩期保留/pointer-leave 全程墨色/探针括弧等）；Chromium 布局台架：
+expand 采样 [38→153] 12 帧全 shown+几何匹配，collapse 采样
+[closing:178…38] 11 帧全 shown+匹配、closed: 3 帧全 HIDDEN、0 违例，
+ROUND11 VERDICT 绿（顺带修复台架老化判定在收起后读取的假警报）；真机
+vpointer E2E 与用户验收步骤见下方。
