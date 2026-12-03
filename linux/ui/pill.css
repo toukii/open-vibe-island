@@ -384,7 +384,18 @@ body[data-island="closed"] .pill {
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
-  will-change: opacity;
+  /* No will-change: opacity — feedback round 10. The permanent hint kept
+     this element on its own compositor layer forever, and every morph /
+     retarget frame resized that layer (style.height + the --surface-*
+     custom properties below). WebKitGTK does not reliably repaint a
+     resized composited layer's backing store: regions outside the newly
+     dirtied rects stayed transparent (the "bare rows floating on the
+     wallpaper" round), and any row-hover repaint re-rasterized the whole
+     layer — the header visibly flickering while the cursor crossed rows.
+     The opacity cross-fade still composites the element for the 0.18s of
+     the transition itself; once it settles the surface returns to plain
+     (non-composited) painting, where a row hover only dirties the row's
+     own rect. The steady-state ink is #panel-backdrop's job now. */
   transition: opacity 0.18s ease-out;
 }
 
