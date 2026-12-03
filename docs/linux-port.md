@@ -606,3 +606,19 @@ harness.html，rAF 以 timer 驱动）复现并验证修复。
 ResizeObserver 观察 #sections/完成卡，高度变化即 retarget（<1px 静默）；
 每次 retarget 打 `panel retarget from=… to=…` 探针。台架：4 行长摘要
 → 231px（36+181+10+4 精确匹配）。
+
+### 反馈修复轮 8（2026-12-03）：settle 转移（用户快速点击偶发故障）
+
+**用户复现**：开多个 claude 会话 → 点药丸出列表 → hover 列表 → 在药丸原位
+多点几次（不同位置）→ 偶发面板半透明/文字浮空/裁切。虚拟指针压力复现 +
+DOM 自检探针（每次快照自动吐 dom state 行）定位：
+
+**根因**：轮 7 的高度自愈引入——retarget 在展开动画中途 cancel 掉动画器，
+展开的 settle 回调（置 state="open"、武装收起入口）随之陪葬 → 状态机永卡
+"opening"（pointer-leave 失效、交叉淡变悬半态）。
+
+**修复**：被中断展开的 settle 转交给打断者动画器，其 finish 时执行；反转
+语义保留（collapse 侧互不继承 settle）；链式 retarget 收敛为单次 settle。
+5 个新 shim 测试（转移/watchdog 路径/两种反转次序/settle 恰好一次）+ 压力
+E2E 三轮循环干净。诊断武器：dom state 探针常驻（含 surf/sections/rows/
+scroll/pill 可见性），后续「展示不全」类报告可直接对时刻查 DOM 真相。
